@@ -20,9 +20,10 @@ export interface Storage {
   put(
     key: string,
     body: string,
-    opts?: { contentType?: string; metadata?: Record<string, string>; ifNoneMatch?: boolean },
+    opts?: { contentType?: string; metadata?: Record<string, string>; ifNoneMatch?: boolean; ifMatch?: string },
   ): Promise<'ok' | 'exists'>
   get(key: string): Promise<string | null>
+  getVersioned(key: string): Promise<{ body: string; etag: string } | null>
   head(key: string): Promise<{ size: number; contentType?: string } | null>
   list(prefix: string, opts?: { maxKeys?: number }): Promise<StoredObjectInfo[]>
   deleteMany(keys: string[]): Promise<number>
@@ -54,6 +55,7 @@ class R2Storage implements Storage {
           ContentType: opts.contentType ?? 'application/octet-stream',
           Metadata: opts.metadata,
           ...(opts.ifNoneMatch ? { IfNoneMatch: '*' } : {}),
+          ...(opts.ifMatch ? { IfMatch: opts.ifMatch } : {}),
         }),
       )
       return 'ok' as const
@@ -64,9 +66,14 @@ class R2Storage implements Storage {
   }
 
   async get(key: string) {
+    return (await this.getVersioned(key))?.body ?? null
+  }
+
+  async getVersioned(key: string) {
     try {
       const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }))
-      return (await res.Body?.transformToString()) ?? null
+      if (!res.Body || !res.ETag) return null
+      return { body: await res.Body.transformToString(), etag: res.ETag }
     } catch (err: any) {
       if (err?.name === 'NoSuchKey' || err?.$metadata?.httpStatusCode === 404) return null
       throw err

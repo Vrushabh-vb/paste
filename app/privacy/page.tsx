@@ -13,10 +13,17 @@ export default function PrivacyPage() {
 
       <h2>What we store</h2>
       <ul>
-        <li>The text or files you share, so the people you give the link or code to can open them.</li>
+        <li>The text or files you upload for cloud sharing, so the people you give the link or code to can open them.</li>
         <li>A 6-digit code that points to your share, and the time it was created and expires.</li>
       </ul>
       <p>We don&apos;t have accounts, so nothing is tied to a name or email address.</p>
+
+      <h2>Nearby file transfers</h2>
+      <p>
+        Nearby files travel directly between the two browsers over an encrypted connection. To pair the devices, we
+        temporarily store the transfer PIN and connection details, which may include network addresses. The PIN expires
+        after three minutes, and the daily cleanup removes expired pairing records.
+      </p>
 
       <h2>How long we keep it</h2>
       <p>
@@ -33,7 +40,7 @@ export default function PrivacyPage() {
         private keys here.
       </p>
       <p>
-        Shares are sent over HTTPS and stored encrypted at rest by our storage provider, but they are not end-to-end
+        Cloud shares are sent over HTTPS and stored encrypted at rest by our storage provider, but they are not end-to-end
         encrypted: the site operator could technically read stored content.
       </p>
 

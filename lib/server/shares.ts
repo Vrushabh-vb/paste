@@ -53,6 +53,7 @@ export interface PublicShare {
   kind: 'text' | 'files'
   createdAt: number
   expiresAt: number
+  serverNow: number
   allowEditing: boolean
   isCode: boolean
   text?: string
@@ -197,6 +198,7 @@ export function toPublic(m: ShareManifest): PublicShare {
     kind: m.kind,
     createdAt: m.createdAt,
     expiresAt: m.expiresAt,
+    serverNow: Date.now(),
     allowEditing: m.allowEditing === true,
     isCode: m.isCode === true,
     text: m.text,

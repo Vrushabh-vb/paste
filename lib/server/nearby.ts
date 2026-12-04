@@ -1,0 +1,155 @@
+import { createHash, randomBytes, randomInt } from 'node:crypto'
+import { NEARBY_PIN_REGEX, NEARBY_PIN_TTL_MS, PREFIX_NEARBY } from '@/lib/config'
+import { ShareError } from './shares'
+import { getStorage, type Storage } from './storage'
+
+type NearbyStore = Pick<Storage, 'getVersioned' | 'put'>
+type Session = {
+  expiresAt: number
+  sender: string
+  receiver?: string
+  comparison?: string
+  offer?: string
+  answer?: string
+  closed?: boolean
+}
+
+const tokenPattern = /^[a-zA-Z0-9_-]{32}$/
+const hash = (token: string) => createHash('sha256').update(token).digest('hex')
+const newToken = () => randomBytes(24).toString('base64url')
+const slotAt = (now: number) => Math.floor(now / NEARBY_PIN_TTL_MS)
+const keyFor = (slot: number, pin: string) => `${PREFIX_NEARBY}${slot}/${pin}`
+const pinMissing = () => new ShareError('PIN expired or unavailable. Ask the sender for a new one.', 404)
+const writeOptions = { contentType: 'application/json' }
+
+// The last digit encodes the time slot parity. A PIN can only address one of
+// the two slots that can still contain live sessions, even at a slot boundary.
+export function isOldNearbyKey(key: string, now: number) {
+  return Number(key.split('/')[1]) < slotAt(now) - 1
+}
+
+export function getNearbyStorage(): NearbyStore {
+  if (process.env.NODE_ENV !== 'development' || process.env.R2_ACCOUNT_ID) return getStorage()
+
+  // Local development can pair two browsers without R2 credentials.
+  const globals = globalThis as typeof globalThis & {
+    plaintextNearbySessions?: Map<string, { body: string; etag: string }>
+  }
+  const objects = globals.plaintextNearbySessions ??= new Map()
+  return {
+    async getVersioned(key) {
+      return objects.get(key) ?? null
+    },
+    async put(key, body, options) {
+      const existing = objects.get(key)
+      if (options?.ifNoneMatch && existing) return 'exists'
+      if (options?.ifMatch && options.ifMatch !== existing?.etag) return 'exists'
+      if (!existing) {
+        for (const oldKey of objects.keys()) if (isOldNearbyKey(oldKey, Date.now())) objects.delete(oldKey)
+      }
+      objects.set(key, { body, etag: newToken() })
+      return 'ok'
+    },
+  }
+}
+
+export async function startNearby(store: NearbyStore, now = Date.now()) {
+  const slot = slotAt(now)
+  const token = newToken()
+  const session: Session = { expiresAt: now + NEARBY_PIN_TTL_MS, sender: hash(token) }
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const pin = String(randomInt(5000) * 2 + slot % 2).padStart(4, '0')
+    const written = await store.put(keyFor(slot, pin), JSON.stringify(session), { ...writeOptions, ifNoneMatch: true })
+    if (written === 'ok') return { pin, token, expiresInMs: NEARBY_PIN_TTL_MS }
+  }
+  throw new ShareError('Could not create a nearby PIN. Please try again.', 503)
+}
+
+async function readSession(store: NearbyStore, pin: string, now = Date.now()) {
+  if (!NEARBY_PIN_REGEX.test(pin)) throw pinMissing()
+  const current = slotAt(now)
+  const slot = current - (Number(pin[3]) % 2 === current % 2 ? 0 : 1)
+  const key = keyFor(slot, pin)
+  const record = await store.getVersioned(key)
+  if (!record) throw pinMissing()
+  const session: Session = JSON.parse(record.body)
+  if (session.expiresAt <= now) throw pinMissing()
+  return { key, session, etag: record.etag }
+}
+
+async function updateSession<T>(
+  store: NearbyStore,
+  pin: string,
+  update: (session: Session) => T,
+) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const { key, session, etag } = await readSession(store, pin)
+    const result = update(session)
+    const written = await store.put(key, JSON.stringify(session), { ...writeOptions, ifMatch: etag })
+    if (written === 'ok') return result
+  }
+  throw new ShareError('The nearby connection changed. Please try again.', 409)
+}
+
+export async function joinNearby(store: NearbyStore, pin: string) {
+  const token = newToken()
+  const comparison = String(randomInt(100, 1000))
+  return updateSession(store, pin, session => {
+    if (session.closed) throw pinMissing()
+    if (session.receiver) throw new ShareError('Another device has already entered this PIN.', 409)
+    session.receiver = hash(token)
+    session.comparison = comparison
+    return { pin, token, comparison, expiresInMs: Math.max(0, session.expiresAt - Date.now()) }
+  })
+}
+
+function credentialDigest(authorization: string | null) {
+  const credential = authorization?.match(/^Bearer (.+)$/i)?.[1]
+  if (credential && tokenPattern.test(credential)) return hash(credential)
+  throw new ShareError('This device is not part of the nearby transfer.', 403)
+}
+
+function getRole(session: Session, digest: string) {
+  if (digest === session.sender) return 'sender'
+  if (digest === session.receiver) return 'receiver'
+  throw new ShareError('This device is not part of the nearby transfer.', 403)
+}
+
+export async function readNearby(store: NearbyStore, pin: string, authorization: string | null) {
+  const digest = credentialDigest(authorization)
+  const { session } = await readSession(store, pin)
+  const role = getRole(session, digest)
+  if (session.closed) return { closed: true }
+  if (role === 'sender') return { comparison: session.comparison, answer: session.answer }
+  return { offer: session.offer }
+}
+
+export async function writeNearby(store: NearbyStore, pin: string, authorization: string | null, sdp: unknown) {
+  const digest = credentialDigest(authorization)
+  if (typeof sdp !== 'string' || Buffer.byteLength(sdp) > 16_384 || !sdp.startsWith('v=0') || !/^m=application /m.test(sdp)) {
+    throw new ShareError('Invalid nearby connection data.', 400)
+  }
+  const candidates = sdp.split(/\r?\n/).filter(line => line.startsWith('a=candidate:'))
+  if (!candidates.length || candidates.some(line => !/ typ host(?: |$)/.test(line))) {
+    throw new ShareError('Nearby sharing needs a direct network connection.', 400)
+  }
+  await updateSession(store, pin, session => {
+    const role = getRole(session, digest)
+    if (session.closed) throw pinMissing()
+    if (!session.receiver) throw new ShareError('Wait for the receiver to enter the PIN.', 409)
+    if (role === 'receiver' && !session.offer) throw new ShareError('Wait for the sender to approve.', 409)
+    const field = role === 'sender' ? 'offer' : 'answer'
+    if (session[field] && session[field] !== sdp) throw new ShareError('This device has already connected.', 409)
+    session[field] = sdp
+  })
+}
+
+export async function closeNearby(store: NearbyStore, pin: string, authorization: string | null) {
+  const digest = credentialDigest(authorization)
+  await updateSession(store, pin, session => {
+    getRole(session, digest)
+    session.closed = true
+    delete session.offer
+    delete session.answer
+  })
+}

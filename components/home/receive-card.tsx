@@ -6,8 +6,10 @@ import { useRouter } from "next/navigation"
 import { ArrowRight, Code2, FileText, Files, Loader2, Paperclip } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { CODE_LENGTH, CODE_REGEX, ID_REGEX } from "@/lib/config"
+import { NearbyReceiver } from "@/components/home/nearby-transfer"
+import { CODE_LENGTH, CODE_REGEX, ID_REGEX, NEARBY_PIN_REGEX } from "@/lib/config"
 import { formatCode, formatCountdown } from "@/lib/format"
+import { joinNearbySession, supportsNearby, type JoinedNearbySession } from "@/lib/nearby-client"
 import { getHistory, type ShareHistoryItem } from "@/lib/store"
 import { cn } from "@/lib/utils"
 
@@ -27,6 +29,7 @@ export function ReceiveCard({ className, refreshKey }: { className?: string; ref
   const [error, setError] = useState<string | null>(null)
   const [opening, setOpening] = useState(false)
   const [recent, setRecent] = useState<ShareHistoryItem[]>([])
+  const [nearbySession, setNearbySession] = useState<JoinedNearbySession | null>(null)
 
   useEffect(() => {
     const now = Date.now()
@@ -40,9 +43,24 @@ export function ReceiveCard({ className, refreshKey }: { className?: string; ref
 
   const isDigits = /^[\d\s-]*$/.test(value)
 
+  const openNearby = async (pin: string) => {
+    if (!supportsNearby()) {
+      setError("This browser does not support nearby sharing. Try a current browser.")
+      return
+    }
+    setOpening(true)
+    try {
+      setNearbySession(await joinNearbySession(pin))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not join the nearby transfer.")
+    } finally {
+      setOpening(false)
+    }
+  }
+
   const open = (raw: string) => {
     const input = raw.trim()
-    if (!input) return
+    if (!input || opening) return
     setError(null)
 
     // A full link (also pre-v2 links, which carry their data after the #).
@@ -62,32 +80,46 @@ export function ReceiveCard({ className, refreshKey }: { className?: string; ref
     }
 
     const ref = input.replace(/[\s-]/g, "").toLowerCase()
+    if (NEARBY_PIN_REGEX.test(ref)) {
+      void openNearby(ref)
+      return
+    }
     if (CODE_REGEX.test(ref) || ID_REGEX.test(ref)) {
       setOpening(true)
       router.push(`/view/${ref}`)
       return
     }
-    setError(`Enter the ${CODE_LENGTH}-digit code, or paste the full link.`)
+    setError(`Enter a 4-digit nearby PIN or a ${CODE_LENGTH}-digit share code, or paste the full link.`)
   }
 
   const onChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const next = e.target.value
     setError(null)
     if (/^[\d\s-]*$/.test(next)) {
-      const digits = next.replace(/\D/g, "").slice(0, CODE_LENGTH)
-      setValue(groupDigits(digits))
+      const digits = next.replace(/\D/g, "")
+      setValue(digits.length === CODE_LENGTH ? groupDigits(digits) : digits)
       if (digits.length === CODE_LENGTH) open(digits) // open as soon as the last digit is typed
     } else {
       setValue(next)
     }
   }
 
+  if (nearbySession) {
+    return (
+      <NearbyReceiver
+        session={nearbySession}
+        className={className}
+        onBack={() => { setValue(""); setNearbySession(null) }}
+      />
+    )
+  }
+
   return (
     <section aria-labelledby="receive-title" className={cn("surface p-5 sm:p-6", className)}>
       <p className="eyebrow">Receive</p>
       <h2 id="receive-title" className="mt-2 text-2xl leading-tight">Have a code?</h2>
-      <p className="mt-2 hidden text-sm leading-relaxed text-muted-foreground lg:block">
-        Type the {CODE_LENGTH}-digit code from the other device, or paste a link.
+      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+        Enter a 4-digit nearby PIN or a {CODE_LENGTH}-digit share code.
       </p>
 
       <form
@@ -100,12 +132,13 @@ export function ReceiveCard({ className, refreshKey }: { className?: string; ref
         <Input
           value={value}
           onChange={onChange}
-          aria-label={`${CODE_LENGTH}-digit code or share link`}
+          aria-label={`4-digit nearby PIN, ${CODE_LENGTH}-digit code, or share link`}
           aria-invalid={!!error}
           aria-describedby={error ? "receive-error" : undefined}
-          placeholder="000 000"
+          placeholder="PIN or share code"
           autoComplete="off"
           autoCapitalize="off"
+          inputMode={isDigits ? "numeric" : "text"}
           spellCheck={false}
           disabled={opening}
           className={cn("h-12 flex-1 font-mono", isDigits && "text-lg tracking-[0.18em] md:text-lg")}

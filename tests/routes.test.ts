@@ -1,13 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { setStorageForTests } from '@/lib/server/storage'
 import { resetRateLimitsForTests } from '@/lib/server/rate-limit'
-import { MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_FILES_SIZE } from '@/lib/config'
+import { MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_FILES_SIZE, NEARBY_PIN_TTL_MS } from '@/lib/config'
 import { POST as upload } from '@/app/api/upload/route'
 import { POST as createShare } from '@/app/api/share/route'
 import { GET as getShare, PUT as putShare } from '@/app/api/share/[ref]/route'
 import { GET as getFile } from '@/app/api/file/[id]/[index]/route'
 import { GET as cron } from '@/app/api/cron/cleanup/route'
+import { POST as startNearby } from '@/app/api/nearby/route'
+import { DELETE as stopNearby, GET as getNearby, POST as joinNearby, PUT as signalNearby } from '@/app/api/nearby/[pin]/route'
 import { MemoryStorage } from './helpers/memory-storage'
 
 let storage: MemoryStorage
@@ -32,6 +34,65 @@ beforeEach(() => {
   delete process.env.UPSTASH_REDIS_REST_TOKEN
 })
 afterEach(() => setStorageForTests(null))
+
+describe('Nearby PIN pairing', () => {
+  const sdp = (port: number) =>
+    `v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 1 192.0.2.1 ${port} typ host\r\n`
+
+  it('claims a PIN once and exchanges connection details only after sender approval', async () => {
+    const start = await startNearby(req('POST', '/api/nearby'))
+    expect(start.status).toBe(201)
+    const sender = await start.json()
+    expect(sender.pin).toMatch(/^\d{4}$/)
+    const path = `/api/nearby/${sender.pin}`
+    const params = ctx({ pin: sender.pin })
+    const headers = (token: string) => ({ authorization: `Bearer ${token}` })
+
+    expect((await getNearby(req('GET', path), params)).status).toBe(403)
+    expect((await signalNearby(req('PUT', path, { sdp: sdp(3000) }, headers(sender.token)), params)).status).toBe(409)
+    const attempts = await Promise.all([
+      joinNearby(req('POST', path), params),
+      joinNearby(req('POST', path), params),
+    ])
+    expect(attempts.map(response => response.status).sort()).toEqual([200, 409])
+    const receiver = await attempts.find(response => response.ok)!.json()
+    const fromReceiver = headers(receiver.token)
+    const fromSender = headers(sender.token)
+    expect(await (await getNearby(req('GET', path, undefined, fromSender), params)).json()).toEqual({ comparison: receiver.comparison })
+    expect(await (await getNearby(req('GET', path, undefined, fromReceiver), params)).json()).toEqual({})
+    expect((await signalNearby(req('PUT', path, { sdp: sdp(3001) }, fromReceiver), params)).status).toBe(409)
+    expect((await signalNearby(req('PUT', path, { sdp: sdp(3000).replace('typ host', 'typ relay') }, fromSender), params)).status).toBe(400)
+
+    expect((await signalNearby(req('PUT', path, { sdp: sdp(3000) }, fromSender), params)).status).toBe(200)
+    expect(await (await getNearby(req('GET', path, undefined, fromReceiver), params)).json()).toEqual({ offer: sdp(3000) })
+    expect((await signalNearby(req('PUT', path, { sdp: sdp(3001) }, fromReceiver), params)).status).toBe(200)
+    expect(await (await getNearby(req('GET', path, undefined, fromSender), params)).json()).toEqual({
+      comparison: receiver.comparison, answer: sdp(3001),
+    })
+
+    expect((await stopNearby(req('DELETE', path, undefined, fromSender), params)).status).toBe(200)
+    expect(await (await getNearby(req('GET', path, undefined, fromReceiver), params)).json()).toEqual({ closed: true })
+    expect((await joinNearby(req('POST', path), params)).status).toBe(404)
+    const objects = [...storage.objects.entries()]
+    expect(objects).toHaveLength(1)
+    expect(objects[0][1].body).not.toContain('a=candidate:')
+  })
+
+  it('keeps a PIN valid across a slot boundary and rejects it after its lifetime', async () => {
+    const startAt = 11 * NEARBY_PIN_TTL_MS - 20
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(startAt)
+    try {
+      const { pin } = await (await startNearby(req('POST', '/api/nearby'))).json()
+      const path = `/api/nearby/${pin}`
+      clock.mockReturnValue(startAt + 50)
+      expect((await joinNearby(req('POST', path), ctx({ pin }))).status).toBe(200)
+      clock.mockReturnValue(startAt + NEARBY_PIN_TTL_MS)
+      expect((await joinNearby(req('POST', path), ctx({ pin }))).status).toBe(404)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+})
 
 describe('POST /api/upload', () => {
   const ok = [{ name: 'my photo.png', type: 'image/png', size: 1234 }]
@@ -172,7 +233,10 @@ describe('share lifecycle over HTTP', () => {
     const made = await create({ kind: 'files', uploadId: up.uploadId, files: [{ key: up.files[0].key, name: 'pic.png' }, { key: up.files[1].key, name: 'bundle.zip' }], ttl: 99999999 })
     expect(made.expiresAt - made.createdAt).toBe(24 * 3600 * 1000)
 
+    const beforeLookup = Date.now()
     const pub = await (await getShare(req('GET', `/api/share/${made.code}`), ctx({ ref: made.code }))).json()
+    expect(pub.serverNow).toBeGreaterThanOrEqual(beforeLookup)
+    expect(pub.serverNow).toBeLessThanOrEqual(Date.now())
     expect(pub.files.map((f: any) => [f.name, f.preview, f.url])).toEqual([
       ['pic.png', 'image', `/api/file/${made.id}/0`],
       ['bundle.zip', null, `/api/file/${made.id}/1`],
@@ -266,5 +330,18 @@ describe('GET /api/cron/cleanup', () => {
     const real = await call('Bearer s3cret-value')
     expect(await real.json()).toMatchObject({ dryRun: false, deleted: 1 })
     expect(storage.objects.has('pastes/old')).toBe(false)
+  })
+
+  it('removes retired nearby pairing slots while leaving live slots alone', async () => {
+    process.env.CRON_SECRET = 's3cret-value'
+    const slot = Math.floor(Date.now() / NEARBY_PIN_TTL_MS)
+    const retired = `nearby/${slot - 2}/0001`
+    const recent = `nearby/${slot - 1}/0002`
+    await storage.put(retired, '{}')
+    await storage.put(recent, '{}')
+    const result = await call('Bearer s3cret-value')
+    expect(result.status).toBe(200)
+    expect(await storage.get(retired)).toBeNull()
+    expect(await storage.get(recent)).toBe('{}')
   })
 })

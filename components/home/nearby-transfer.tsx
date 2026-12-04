@@ -1,0 +1,232 @@
+"use client"
+
+import { useEffect, useRef, useState } from "react"
+import { Check, Download, Loader2, Radio } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Progress } from "@/components/ui/progress"
+import { formatCountdown, formatFileSize } from "@/lib/format"
+import {
+  endNearbySession,
+  receiveNearbyFiles,
+  sendNearbyFiles,
+  waitForNearbySignal,
+  type JoinedNearbySession,
+  type NearbySession,
+} from "@/lib/nearby-client"
+import type { StagedFile } from "@/lib/stage-files"
+import { cn } from "@/lib/utils"
+
+function useNearbyCountdown(duration: number) {
+  const [left, setLeft] = useState(duration)
+  useEffect(() => {
+    const startedAt = performance.now()
+    const timer = setInterval(() => {
+      const remaining = Math.max(0, duration - (performance.now() - startedAt))
+      setLeft(remaining)
+      if (!remaining) clearInterval(timer)
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [duration])
+  return left
+}
+
+function TransferProgress({ percent, action }: { percent: number; action: string }) {
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-3 text-sm">
+        <span role="status">{action}</span>
+        <span className="tabular text-muted-foreground" aria-hidden>{percent}%</span>
+      </div>
+      <Progress value={percent} aria-label={action} />
+    </div>
+  )
+}
+
+function getError(error: unknown) {
+  if (error instanceof Error && error.name !== "TimeoutError") return error.message
+  return "The nearby connection timed out. Try again with both devices on the same Wi-Fi."
+}
+
+export function NearbySender({
+  files, session, onBack, onCloud, onDone,
+}: {
+  files: StagedFile[]
+  session: NearbySession
+  onBack: () => void
+  onCloud: () => void
+  onDone: () => void
+}) {
+  const [state, setState] = useState<"waiting" | "connecting" | "sending" | "done" | "failed">("waiting")
+  const [comparison, setComparison] = useState("")
+  const [progress, setProgress] = useState(0)
+  const [error, setError] = useState("")
+  const controller = useRef<AbortController | null>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const timeLeft = useNearbyCountdown(session.expiresInMs)
+  const expired = state === "waiting" && timeLeft <= 0
+  const failed = state === "failed" || expired
+  const count = files.length === 1 ? "1 file" : `${files.length} files`
+
+  useEffect(() => {
+    const pending = new AbortController()
+    controller.current = pending
+    heading.current?.focus()
+    waitForNearbySignal(session, "comparison", pending.signal)
+      .then(value => { if (!pending.signal.aborted) setComparison(value) })
+      .catch(err => {
+        if (!pending.signal.aborted) {
+          setError(getError(err))
+          setState("failed")
+        }
+      })
+    return () => pending.abort()
+  }, [session])
+
+  const approve = async () => {
+    const signal = controller.current?.signal
+    if (!signal || signal.aborted) return
+    setState("connecting")
+    try {
+      await sendNearbyFiles(session, files.map(file => file.rawFile), signal, percent => {
+        setState("sending")
+        setProgress(percent)
+      })
+      setState("done")
+    } catch (err) {
+      if (signal.aborted) return
+      setError(getError(err))
+      setState("failed")
+    } finally {
+      if (!signal.aborted) void endNearbySession(session)
+    }
+  }
+
+  const leave = (next: () => void) => {
+    controller.current?.abort()
+    void endNearbySession(session)
+    next()
+  }
+
+  return (
+    <section aria-labelledby="nearby-send-title" className="surface animate-fade-up space-y-5 p-5 sm:p-6">
+      <div className="flex items-center gap-3">
+        <span className="rounded-xl bg-secondary p-2.5 text-gold">
+          {state === "done" ? <Check className="size-5" aria-hidden /> : <Radio className="size-5" aria-hidden />}
+        </span>
+        <h2 ref={heading} tabIndex={-1} id="nearby-send-title" className="text-xl">
+          {state === "done" ? "Files sent" : "Send nearby"}
+        </h2>
+      </div>
+      {state === "waiting" && !expired && (
+        <>
+          <p className="text-sm text-muted-foreground">Open PlainText on the other device and enter this PIN in the receive box.</p>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-secondary/60 px-4 py-3">
+            <p className="font-mono text-4xl font-medium tracking-[0.15em] text-gold" aria-label={`PIN ${session.pin.split("").join(" ")}`}>{session.pin}</p>
+            <p className="text-sm tabular text-muted-foreground">Expires in {formatCountdown(timeLeft)}</p>
+          </div>
+          {comparison ? (
+            <div className="space-y-3" role="status">
+              <p className="text-sm">A device is ready. Confirm it shows <strong className="font-mono">{comparison}</strong> before you send.</p>
+              <Button onClick={() => void approve()}>Send {count}</Button>
+            </div>
+          ) : (
+            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" aria-hidden /> Waiting for the other device…
+            </p>
+          )}
+        </>
+      )}
+      {state === "connecting" && <p role="status" className="text-sm text-muted-foreground">Opening a direct connection…</p>}
+      {state === "sending" && <TransferProgress percent={progress} action="Sending files directly" />}
+      {state === "done" && <p role="status" className="text-sm text-muted-foreground">The receiver got {count}.</p>}
+      {failed && <p role="alert" className="text-sm text-destructive">{expired ? "The PIN expired. Get a new one to try again." : error}</p>}
+      <div className="flex flex-wrap gap-2">
+        {state === "done" ? <Button onClick={onDone}>Done</Button> : (
+          <Button variant="outline" onClick={() => leave(onBack)}>{failed ? "Back to files" : "Cancel"}</Button>
+        )}
+        {failed && <Button onClick={() => leave(onCloud)}>Switch to cloud upload</Button>}
+      </div>
+    </section>
+  )
+}
+
+export function NearbyReceiver({
+  session, onBack, className,
+}: {
+  session: JoinedNearbySession
+  onBack: () => void
+  className?: string
+}) {
+  const [state, setState] = useState<"waiting" | "connecting" | "receiving" | "done" | "failed">("waiting")
+  const [progress, setProgress] = useState(0)
+  const [files, setFiles] = useState<File[]>([])
+  const [error, setError] = useState("")
+  const heading = useRef<HTMLHeadingElement>(null)
+
+  useEffect(() => {
+    const pending = new AbortController()
+    heading.current?.focus()
+    receiveNearbyFiles(session, pending.signal, () => setState("connecting"), percent => {
+      setState("receiving")
+      setProgress(percent)
+    }).then(received => {
+      if (pending.signal.aborted) return
+      setFiles(received)
+      setState("done")
+    }).catch(err => {
+      if (pending.signal.aborted) return
+      setError(getError(err))
+      setState("failed")
+      void endNearbySession(session)
+    })
+    return () => pending.abort()
+  }, [session])
+
+  const download = (file: File) => {
+    const url = URL.createObjectURL(file)
+    const link = document.createElement("a")
+    link.href = url
+    link.download = file.name
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 30_000)
+  }
+
+  return (
+    <section aria-labelledby="nearby-receive-title" className={cn("surface animate-fade-up space-y-4 p-5 sm:p-6", className)}>
+      <h2 ref={heading} tabIndex={-1} id="nearby-receive-title" className="text-xl">
+        {state === "done" ? "Files received" : "Receive nearby"}
+      </h2>
+      {state === "waiting" && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Waiting for the sender. Ask them to confirm <strong className="font-mono text-foreground">{session.comparison}</strong> on their screen.
+        </p>
+      )}
+      {state === "connecting" && <p role="status" className="text-sm text-muted-foreground">Opening a direct connection…</p>}
+      {state === "receiving" && <TransferProgress percent={progress} action="Receiving files directly" />}
+      {state === "failed" && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {state === "done" && (
+        <ul className="space-y-2" aria-label="Received files">
+          {files.map((file, index) => (
+            <li key={index} className="flex items-center gap-3 rounded-xl border border-border p-2.5">
+              <div className="min-w-0 flex-1">
+                <p title={file.name} className="truncate text-sm font-medium">{file.name}</p>
+                <p className="text-xs text-muted-foreground">{formatFileSize(file.size)}</p>
+              </div>
+              <Button variant="outline" size="icon" onClick={() => download(file)} aria-label={`Save ${file.name}`}>
+                <Download aria-hidden />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Button variant="outline" onClick={() => {
+        if (state !== "done") void endNearbySession(session)
+        onBack()
+      }}>
+        {state === "done" ? "Done" : state === "failed" ? "Try another PIN" : "Cancel"}
+      </Button>
+    </section>
+  )
+}

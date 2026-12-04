@@ -6,13 +6,13 @@ import { formatCountdown } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 /** Current time that re-renders every second (under an hour left) or every 15s otherwise. */
-export function useNow(expiresAt: number) {
-  const [now, setNow] = useState(() => Date.now())
+export function useNow(expiresAt: number, getNow: () => number = Date.now) {
+  const [now, setNow] = useState(getNow)
   const lastHour = expiresAt - now < 3600_000
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), lastHour ? 1000 : 15_000)
+    const t = setInterval(() => setNow(getNow()), lastHour ? 1000 : 15_000)
     return () => clearInterval(t)
-  }, [lastHour])
+  }, [getNow, lastHour])
   return now
 }
 
@@ -20,13 +20,15 @@ export function useNow(expiresAt: number) {
 export function ExpiryMeter({
   createdAt,
   expiresAt,
+  getNow,
   className,
 }: {
   createdAt: number
   expiresAt: number
+  getNow?: () => number
   className?: string
 }) {
-  const now = useNow(expiresAt)
+  const now = useNow(expiresAt, getNow)
   const total = Math.max(1, expiresAt - createdAt)
   const left = Math.max(0, expiresAt - now)
   const pct = Math.min(100, (left / total) * 100)

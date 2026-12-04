@@ -22,6 +22,14 @@ cron   Vercel Cron, daily ──▶ /api/cron/cleanup ──▶ deletes expired 
 - Pre-v2 links (`/view/1234#<data>`) still open until they expire.
 - Share pages and the API are `noindex` / disallowed in `robots.txt`, and `Referrer-Policy: no-referrer` stops a share link leaking when someone clicks a link inside a paste.
 
+### Send nearby
+
+Connect both devices to the same Wi-Fi and open PlainText on both. On the sender, add files, turn on **Send nearby**, and select **Get nearby PIN**. On the receiver, enter the four-digit PIN in **Receive** and press Enter. The sender checks the confirmation number and approves the transfer.
+
+The PIN works for three minutes and pairs one receiver. The site exchanges short-lived connection details through the existing private R2 bucket. A WebRTC data channel carries the files directly between the browsers. Keep both pages open until the receiver gets the files. If the Wi-Fi prevents devices from connecting, use the normal cloud upload.
+
+During local development without R2 credentials, nearby pairing runs in memory. The cloud share workflow still requires R2.
+
 ## Limits (`lib/config.ts`)
 
 | | |

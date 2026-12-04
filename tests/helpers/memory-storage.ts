@@ -2,6 +2,7 @@ import type { Storage, StoredObjectInfo } from '@/lib/server/storage'
 
 interface Entry {
   body: string
+  etag: string
   size: number
   contentType?: string
   lastModified: number
@@ -9,17 +10,23 @@ interface Entry {
 
 /** In-memory stand-in for R2 with the same semantics the app relies on (conditional create, prefix list). */
 export class MemoryStorage implements Storage {
+  private revision = 0
   objects = new Map<string, Entry>()
   now = () => Date.now()
   presigned: Array<{ kind: 'put' | 'get'; key: string; opts: any }> = []
 
-  async put(key: string, body: string, opts: { contentType?: string; ifNoneMatch?: boolean } = {}) {
+  async put(key: string, body: string, opts: Parameters<Storage['put']>[2] = {}) {
     if (opts.ifNoneMatch && this.objects.has(key)) return 'exists' as const
-    this.objects.set(key, { body, size: Buffer.byteLength(body), contentType: opts.contentType, lastModified: this.now() })
+    if (opts.ifMatch && this.objects.get(key)?.etag !== opts.ifMatch) return 'exists' as const
+    this.objects.set(key, { body, etag: String(++this.revision), size: Buffer.byteLength(body), contentType: opts.contentType, lastModified: this.now() })
     return 'ok' as const
   }
   async get(key: string) {
     return this.objects.get(key)?.body ?? null
+  }
+  async getVersioned(key: string) {
+    const object = this.objects.get(key)
+    return object ? { body: object.body, etag: object.etag } : null
   }
   async head(key: string) {
     const o = this.objects.get(key)
@@ -46,7 +53,7 @@ export class MemoryStorage implements Storage {
 
   /** Pretend the browser already PUT a file of `size` bytes (without allocating it). */
   seedFile(key: string, size: number, contentType = 'application/octet-stream', lastModified = this.now()) {
-    this.objects.set(key, { body: '', size, contentType, lastModified })
+    this.objects.set(key, { body: '', etag: String(++this.revision), size, contentType, lastModified })
   }
   age(key: string, ms: number) {
     const o = this.objects.get(key)

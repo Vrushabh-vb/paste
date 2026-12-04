@@ -12,11 +12,12 @@ export interface CreatedShare {
   expiresAt: number
 }
 
-async function request<T>(input: string, init?: RequestInit): Promise<T> {
+export async function request<T>(input: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
     res = await fetch(input, init)
-  } catch {
+  } catch (err) {
+    if (init?.signal?.aborted) throw err
     throw new Error('Network error. Check your connection and try again.')
   }
   const body = await res.json().catch(() => ({}))

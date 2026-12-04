@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { ExpiryPicker } from "@/components/home/expiry-picker"
 import { FileDropzone } from "@/components/home/file-dropzone"
+import { NearbySender } from "@/components/home/nearby-transfer"
 import { createFileShare, createTextShare, type CreatedShare } from "@/lib/client-api"
 import {
   DEFAULT_EXPIRATION,
@@ -21,6 +22,7 @@ import {
 } from "@/lib/config"
 import { looksLikeCode } from "@/lib/detect-code"
 import { formatBytes, utf8Length } from "@/lib/format"
+import { startNearbySession, supportsNearby, type NearbySession } from "@/lib/nearby-client"
 import { nameClipboardFile, stageFiles, type StagedFile } from "@/lib/stage-files"
 import { saveToHistory, type ShareHistoryItem } from "@/lib/store"
 import { cn } from "@/lib/utils"
@@ -33,12 +35,14 @@ function OptionTile({
   description,
   checked,
   onChange,
+  disabled,
 }: {
   id: string
   title: string
   description: string
   checked: boolean
   onChange: (v: boolean) => void
+  disabled?: boolean
 }) {
   return (
     <label
@@ -49,7 +53,7 @@ function OptionTile({
         <span className="block text-sm font-medium">{title}</span>
         <span className="block text-xs leading-relaxed text-muted-foreground">{description}</span>
       </span>
-      <Switch id={id} checked={checked} onCheckedChange={onChange} className="mt-0.5" />
+      <Switch id={id} checked={checked} onCheckedChange={onChange} disabled={disabled} className="mt-0.5" />
     </label>
   )
 }
@@ -64,11 +68,13 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<number | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [nearby, setNearby] = useState(false)
+  const [nearbySession, setNearbySession] = useState<NearbySession | null>(null)
 
   const filesRef = useRef(files)
   filesRef.current = files
   const busyRef = useRef(busy)
-  busyRef.current = busy
+  busyRef.current = busy || !!nearbySession
 
   useEffect(() => {
     try {
@@ -94,12 +100,14 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
   }, [mode, expiration])
 
   const addFiles = useCallback((incoming: File[]) => {
-    if (incoming.length === 0 || busyRef.current) return
+    if (incoming.length === 0 || busyRef.current) return 0
+    const previousCount = filesRef.current.length
     const { files: next, errors } = stageFiles(filesRef.current, incoming)
     errors.slice(0, 3).forEach(message => toast.error(message))
     filesRef.current = next
     setFiles(next)
     if (next.length > 0) setMode("files")
+    return next.length - previousCount
   }, [])
 
   // Drop files anywhere on the page, or paste a screenshot, from either tab.
@@ -107,7 +115,7 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
     let depth = 0
     const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types?.includes("Files")
     const onEnter = (e: DragEvent) => {
-      if (!hasFiles(e)) return
+      if (!hasFiles(e) || busyRef.current) return
       depth++
       setDragging(true)
     }
@@ -131,8 +139,8 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
       // Spreadsheet/Word copies carry an image *and* text: only treat it as a file when there is no text.
       if (pasted.length === 0 || e.clipboardData?.getData("text/plain")) return
       e.preventDefault()
-      addFiles(pasted.map(f => nameClipboardFile(f)))
-      toast.success(pasted.length === 1 ? "Image added from clipboard" : `${pasted.length} files added`)
+      const added = addFiles(pasted.map(f => nameClipboardFile(f)))
+      if (added > 0) toast.success(added === 1 ? "File added from clipboard" : `${added} files added`)
     }
     window.addEventListener("dragenter", onEnter)
     window.addEventListener("dragleave", onLeave)
@@ -150,10 +158,11 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
 
   const textBytes = utf8Length(content)
   const tooLarge = textBytes > MAX_TEXT_BYTES
+  const sendLocally = mode === "files" && nearby
   const canSubmit = mode === "text" ? content.trim().length > 0 && !tooLarge : files.length > 0
 
   const submit = async (override?: string) => {
-    if (busy) return
+    if (busyRef.current) return
     const text = override ?? content
     if (mode === "text") {
       if (!text.trim()) return
@@ -164,9 +173,15 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
       return
     }
 
+    busyRef.current = true
     setBusy(true)
     setProgress(null)
     try {
+      if (sendLocally) {
+        if (!supportsNearby()) throw new Error("This browser does not support nearby sharing. Try a current browser or use cloud upload.")
+        setNearbySession(await startNearbySession())
+        return
+      }
       const ttl = EXPIRATION_OPTIONS[expiration] ?? DEFAULT_TTL_SECONDS
       let created: CreatedShare
       let type: ShareHistoryItem["type"]
@@ -185,6 +200,7 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Something went wrong. Please try again.")
     } finally {
+      busyRef.current = false
       setBusy(false)
       setProgress(null)
     }
@@ -203,10 +219,26 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
   const idleLabel =
     mode === "text"
       ? "Create share"
+      : sendLocally
+        ? "Get nearby PIN"
       : files.length === 0
         ? "Upload files"
         : `Upload ${files.length} ${files.length === 1 ? "file" : "files"}`
-  const label = progress !== null ? `Uploading ${Math.round(progress * 100)}%` : busy ? "Creating share…" : idleLabel
+  const label = progress !== null
+    ? `Uploading ${Math.round(progress * 100)}%`
+    : busy ? (sendLocally ? "Getting a PIN…" : "Creating share…") : idleLabel
+
+  if (nearbySession) {
+    return (
+      <NearbySender
+        session={nearbySession}
+        files={files}
+        onBack={() => setNearbySession(null)}
+        onCloud={() => { setNearby(false); setNearbySession(null) }}
+        onDone={() => { setFiles([]); setNearbySession(null) }}
+      />
+    )
+  }
 
   return (
     <>
@@ -228,10 +260,10 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
         <Tabs value={mode} onValueChange={v => setMode(v as Mode)}>
           <div className="px-4 pt-4 sm:px-6 sm:pt-6">
             <TabsList className="w-full sm:w-auto">
-              <TabsTrigger value="text" className="sm:min-w-36">
+              <TabsTrigger value="text" disabled={busy} className="sm:min-w-36">
                 <Type aria-hidden /> Text or code
               </TabsTrigger>
-              <TabsTrigger value="files" className="sm:min-w-36">
+              <TabsTrigger value="files" disabled={busy} className="sm:min-w-36">
                 <Paperclip aria-hidden /> Files
                 {files.length > 0 && (
                   <span className="rounded-full bg-primary px-1.5 text-[11px] font-semibold leading-5 text-primary-foreground">
@@ -291,7 +323,19 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
             </TabsContent>
 
             <div className="mt-5 space-y-5 border-t border-border pt-5">
-              <ExpiryPicker value={expiration} onChange={setExpiration} filesOnly={mode === "files"} disabled={busy} />
+              {mode === "files" && (
+                <OptionTile
+                  id="opt-nearby"
+                  title="Send nearby"
+                  description="Use a 4-digit PIN to transfer directly on the same Wi-Fi."
+                  checked={nearby}
+                  onChange={setNearby}
+                  disabled={busy}
+                />
+              )}
+              {!sendLocally && (
+                <ExpiryPicker value={expiration} onChange={setExpiration} filesOnly={mode === "files"} disabled={busy} />
+              )}
 
               {mode === "text" && (
                 <div className="grid gap-3 sm:grid-cols-2">

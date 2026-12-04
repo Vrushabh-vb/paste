@@ -5,6 +5,7 @@ import {
   LEGACY_PREFIXES,
   PREFIX_CODE,
   PREFIX_FILE,
+  PREFIX_NEARBY,
   PREFIX_SHARE,
   R2_FREE_TIER_BYTES,
   SHARE_RETENTION_MS,
@@ -12,6 +13,7 @@ import {
 } from '@/lib/config'
 import type { ShareManifest } from './shares'
 import type { Storage, StoredObjectInfo } from './storage'
+import { isOldNearbyKey } from './nearby'
 
 export interface CleanupSummary {
   dryRun: boolean
@@ -114,6 +116,10 @@ export async function runCleanup(
         toDelete.add(o.key)
       }
     }
+  }
+
+  for (const o of await list(PREFIX_NEARBY)) {
+    if (isOldNearbyKey(o.key, now)) toDelete.add(o.key)
   }
 
   for (const key of toDelete) summary.freedBytes += sizes.get(key) ?? 0

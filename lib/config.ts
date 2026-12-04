@@ -47,10 +47,14 @@ export const ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'
 export const CODE_REGEX = new RegExp(`^\\d{${CODE_LENGTH}}$`)
 export const ID_REGEX = new RegExp(`^[${ID_ALPHABET}]{${ID_LENGTH}}$`)
 
+export const NEARBY_PIN_REGEX = /^\d{4}$/
+export const NEARBY_PIN_TTL_MS = 3 * 60_000
+
 // ─── Storage layout (R2 keys) ─────────────────────────────
 export const PREFIX_SHARE = 's/'     // s/{id}.json    share manifest
 export const PREFIX_FILE = 'f/'      // f/{uploadId}/… uploaded file bytes
 export const PREFIX_CODE = 'c/'      // c/{code}       code → id
+export const PREFIX_NEARBY = 'nearby/'
 // Pre-v2 layout. Only read by the cleanup job so old data is finally removed.
 export const LEGACY_PREFIXES = ['pastes/', 'codes/']
 
@@ -93,6 +97,9 @@ export const RATE_LIMITS = {
   lookupId: { limit: 120, windowSeconds: 60 },
   file: { limit: 300, windowSeconds: 60 },             // video seeking re-requests a lot
   edit: { limit: 30, windowSeconds: 60 },
+  nearbyCreate: { limit: 12, windowSeconds: 60 },
+  nearbyJoin: { limit: 8, windowSeconds: 60 },
+  nearbySignal: { limit: 180, windowSeconds: 60 },
 } as const
 
 // Global circuit breaker: total bytes presigned per UTC day.

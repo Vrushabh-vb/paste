@@ -34,6 +34,7 @@ interface ViewData {
   files: ViewFile[]
   createdAt: number
   expiresAt: number
+  getNow?: () => number
   allowEditing: boolean
   isCode: boolean
 }
@@ -41,7 +42,7 @@ interface ViewData {
 type Problem = { icon: typeof FileQuestion; title: string; message: string }
 
 const PROBLEMS = {
-  notFound: { icon: FileQuestion, title: "Nothing here", message: "This share doesn't exist, or it has already expired and been deleted." },
+  notFound: { icon: FileQuestion, title: "Share not found", message: "Check the code and make sure both devices are using the same PlainText site. If the share expired, ask the sender for a new one." },
   expired: { icon: TimerOff, title: "This share has expired", message: "It was deleted automatically when its timer ran out." },
   tooMany: { icon: ShieldAlert, title: "Slow down a little", message: "Too many attempts from your connection. Please wait a minute and try again." },
   broken: { icon: FileQuestion, title: "Link looks incomplete", message: "We couldn't read this link. Ask the sender to share it again." },
@@ -112,9 +113,12 @@ export default function ViewPage({ params }: { params: { code: string } | Promis
     getShare(segment)
       .then(s => {
         if (cancelled) return
+        // Advance from the server clock using elapsed time on this device.
+        const receivedAt = performance.now()
+        const getNow = Number.isFinite(s.serverNow) ? () => s.serverNow + (performance.now() - receivedAt) : undefined
         setData({
           source: "server", ref: s.id, code: s.code, text: s.text ?? "", files: s.files ?? [],
-          createdAt: s.createdAt, expiresAt: s.expiresAt, allowEditing: s.allowEditing, isCode: s.isCode,
+          createdAt: s.createdAt, expiresAt: s.expiresAt, getNow, allowEditing: s.allowEditing, isCode: s.isCode,
         })
         setEditContent(s.text ?? "")
       })
@@ -133,9 +137,10 @@ export default function ViewPage({ params }: { params: { code: string } | Promis
 
   // Remove the content from the screen the moment the share expires.
   const expiresAt = data?.expiresAt
+  const getNow = data?.getNow
   useEffect(() => {
     if (!expiresAt) return
-    const ms = expiresAt - Date.now()
+    const ms = expiresAt - (getNow ?? Date.now)()
     const expire = () => {
       setData(null)
       setProblem(PROBLEMS.expired)
@@ -143,7 +148,7 @@ export default function ViewPage({ params }: { params: { code: string } | Promis
     if (ms <= 0) return expire()
     const t = setTimeout(expire, Math.min(ms, 2 ** 31 - 1))
     return () => clearTimeout(t)
-  }, [expiresAt])
+  }, [expiresAt, getNow])
 
   const saveEdit = async () => {
     if (!data) return
@@ -238,7 +243,7 @@ export default function ViewPage({ params }: { params: { code: string } | Promis
                 </h1>
                 <p className="mt-2 text-sm text-muted-foreground">Shared {dateFmt.format(data.createdAt)}</p>
               </div>
-              <ExpiryMeter createdAt={data.createdAt} expiresAt={data.expiresAt} className="sm:w-56" />
+              <ExpiryMeter createdAt={data.createdAt} expiresAt={data.expiresAt} getNow={data.getNow} className="sm:w-56" />
             </header>
 
             {isFiles ? (
