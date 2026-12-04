@@ -6,6 +6,7 @@ const config: Config = {
   theme: {
     extend: {
       fontFamily: {
+        display: ["var(--font-display)", "Inter", "system-ui", "sans-serif"],
         // -apple-system / BlinkMacSystemFont resolve to San Francisco (Text or Display, chosen by size) on Apple devices.
         // Elsewhere "var(--font-inter)" (Inter, loaded in app/layout.tsx) takes over, so the look stays consistent.
         sans: [

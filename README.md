@@ -28,6 +28,8 @@ Connect both devices to the same Wi-Fi and open PlainText on both. On the sender
 
 The PIN works for three minutes and pairs one receiver. The site exchanges short-lived connection details through the existing private R2 bucket. A WebRTC data channel carries the files directly between the browsers. Keep both pages open until the receiver gets the files. If the Wi-Fi prevents devices from connecting, use the normal cloud upload.
 
+Nearby transfers support up to 1 GB per file and 2 GB total, with up to 10 files. Above the cloud limits of 100 MB per file or 500 MB total, the receiver needs a browser that supports writing to the origin private file system, an HTTPS or localhost address, and enough available storage. The transfer writes in bounded batches on the receiver, and the receiver saves the files from PlainText after it finishes.
+
 During local development without R2 credentials, nearby pairing runs in memory. The cloud share workflow still requires R2.
 
 ## Limits (`lib/config.ts`)
@@ -130,12 +132,9 @@ BASE_URL=http://localhost:3100 npm run e2e   # real R2: presign, upload, downloa
 
 `npm run e2e` only creates short-lived data; the cleanup cron removes it.
 
-Design tokens (the "Ivory & Ink" light and "Obsidian & Champagne" dark palettes) live in `app/globals.css`;
-typography is Apple-style: real San Francisco on Apple devices (system font stack in `tailwind.config.ts`), Inter everywhere else (loaded in `app/layout.tsx`), and SF Mono / Geist Mono for codes. San Francisco itself cannot be bundled, because Apple licenses it for Apple platforms only.
+Design tokens for both themes live in `app/globals.css`. Bricolage Grotesque is used for display headings, with the system stack and Inter for body text and Geist Mono for codes.
 
-The animated background (`components/background-fx.tsx`) is drifting glows, a creeping dot grid, film grain and a desktop cursor
-light. Only `transform` is animated (GPU, no main-thread work, no WebGL), and everything holds still under
-`prefers-reduced-motion`. To tone it down, lower the `--aura-*` alphas in `globals.css`; to remove it, delete `<BackgroundFX />` from `app/layout.tsx`.
+The upload icon uses [upload by 源](https://lottiefiles.com/free-animation/upload-wFUz3sEJB6), distributed under the [Lottie Simple License](https://lottiefiles.com/page/license). The player and asset are served with PlainText. Transfer progress uses actual uploaded bytes, and the animation respects `prefers-reduced-motion`.
 
 ## Staying free
 

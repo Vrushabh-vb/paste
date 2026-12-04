@@ -1,28 +1,31 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { CloudUpload, Loader2, Paperclip, Send, Type } from "lucide-react"
+import { CloudUpload, Loader2, Paperclip, Radio, Send, Type } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
-import { Progress } from "@/components/ui/progress"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { ExpiryPicker } from "@/components/home/expiry-picker"
 import { FileDropzone } from "@/components/home/file-dropzone"
 import { NearbySender } from "@/components/home/nearby-transfer"
-import { createFileShare, createTextShare, type CreatedShare } from "@/lib/client-api"
+import { UploadActivity } from "@/components/home/upload-activity"
+import { createFileShare, createTextShare, type CreatedShare, type UploadProgress } from "@/lib/client-api"
 import {
+  CLOUD_FILE_LIMITS,
   DEFAULT_EXPIRATION,
   DEFAULT_TTL_SECONDS,
   EXPIRATION_OPTIONS,
   MAX_FILE_TTL_SECONDS,
   MAX_TEXT_BYTES,
   MB,
+  NEARBY_FILE_LIMITS,
 } from "@/lib/config"
 import { looksLikeCode } from "@/lib/detect-code"
 import { formatBytes, utf8Length } from "@/lib/format"
 import { startNearbySession, supportsNearby, type NearbySession } from "@/lib/nearby-client"
+import { needsDisk } from "@/lib/nearby-files"
 import { nameClipboardFile, stageFiles, type StagedFile } from "@/lib/stage-files"
 import { saveToHistory, type ShareHistoryItem } from "@/lib/store"
 import { cn } from "@/lib/utils"
@@ -59,22 +62,26 @@ function OptionTile({
 }
 
 export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => void }) {
-  const [mode, setMode] = useState<Mode>("text")
+  const [mode, setMode] = useState<Mode>("files")
   const [content, setContent] = useState("")
   const [files, setFiles] = useState<StagedFile[]>([])
   const [expiration, setExpiration] = useState(DEFAULT_EXPIRATION)
   const [allowEditing, setAllowEditing] = useState(false)
-  const [autoShare, setAutoShare] = useState(true)
+  const [autoShare, setAutoShare] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [progress, setProgress] = useState<number | null>(null)
+  const [progress, setProgress] = useState<UploadProgress | null>(null)
+  const [uploadError, setUploadError] = useState("")
   const [dragging, setDragging] = useState(false)
   const [nearby, setNearby] = useState(false)
   const [nearbySession, setNearbySession] = useState<NearbySession | null>(null)
+  const uploadController = useRef<AbortController | null>(null)
 
   const filesRef = useRef(files)
   filesRef.current = files
   const busyRef = useRef(busy)
   busyRef.current = busy || !!nearbySession
+
+  useEffect(() => () => uploadController.current?.abort(), [])
 
   useEffect(() => {
     try {
@@ -102,8 +109,9 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
   const addFiles = useCallback((incoming: File[]) => {
     if (incoming.length === 0 || busyRef.current) return 0
     const previousCount = filesRef.current.length
-    const { files: next, errors } = stageFiles(filesRef.current, incoming)
+    const { files: next, errors } = stageFiles(filesRef.current, incoming, NEARBY_FILE_LIMITS)
     errors.slice(0, 3).forEach(message => toast.error(message))
+    setUploadError("")
     filesRef.current = next
     setFiles(next)
     if (next.length > 0) setMode("files")
@@ -159,7 +167,9 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
   const textBytes = utf8Length(content)
   const tooLarge = textBytes > MAX_TEXT_BYTES
   const sendLocally = mode === "files" && nearby
-  const canSubmit = mode === "text" ? content.trim().length > 0 && !tooLarge : files.length > 0
+  const requiresNearby = needsDisk(files)
+  const cloudBlocked = mode === "files" && !nearby && requiresNearby
+  const canSubmit = mode === "text" ? content.trim().length > 0 && !tooLarge : files.length > 0 && !cloudBlocked
 
   const submit = async (override?: string) => {
     if (busyRef.current) return
@@ -169,13 +179,14 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
       if (utf8Length(text) > MAX_TEXT_BYTES) {
         return void toast.error(`That's over ${MAX_TEXT_BYTES / MB} MB. Save it as a file and upload it instead.`)
       }
-    } else if (files.length === 0) {
+    } else if (!canSubmit) {
       return
     }
 
     busyRef.current = true
     setBusy(true)
     setProgress(null)
+    setUploadError("")
     try {
       if (sendLocally) {
         if (!supportsNearby()) throw new Error("This browser does not support nearby sharing. Try a current browser or use cloud upload.")
@@ -191,15 +202,20 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
         created = await createTextShare({ text, ttl, allowEditing, isCode })
       } else {
         type = files.length > 1 ? "multi" : "file"
-        setProgress(0)
-        created = await createFileShare(files.map(f => f.rawFile), ttl, setProgress)
+        const active = new AbortController()
+        uploadController.current = active
+        created = await createFileShare(files.map(f => f.rawFile), ttl, setProgress, active.signal)
       }
       // Store what the server decided (it may shorten the expiry), not what we asked for.
       saveToHistory({ code: created.code, url: created.url, type, createdAt: created.createdAt, expiresAt: created.expiresAt })
       onCreated(created)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Something went wrong. Please try again.")
+      const message = err instanceof Error ? err.message : "Something went wrong. Please try again."
+      if (uploadController.current?.signal.aborted) toast.info("Upload cancelled. Your files are still selected.")
+      else if (uploadController.current) setUploadError(message)
+      else toast.error(message)
     } finally {
+      uploadController.current = null
       busyRef.current = false
       setBusy(false)
       setProgress(null)
@@ -224,9 +240,7 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
       : files.length === 0
         ? "Upload files"
         : `Upload ${files.length} ${files.length === 1 ? "file" : "files"}`
-  const label = progress !== null
-    ? `Uploading ${Math.round(progress * 100)}%`
-    : busy ? (sendLocally ? "Getting a PIN…" : "Creating share…") : idleLabel
+  const label = busy ? (sendLocally ? "Getting a PIN…" : "Creating share…") : idleLabel
 
   if (nearbySession) {
     return (
@@ -234,7 +248,7 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
         session={nearbySession}
         files={files}
         onBack={() => setNearbySession(null)}
-        onCloud={() => { setNearby(false); setNearbySession(null) }}
+        onCloud={requiresNearby ? undefined : () => { setNearby(false); setNearbySession(null) }}
         onDone={() => { setFiles([]); setNearbySession(null) }}
       />
     )
@@ -256,22 +270,29 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
       )}
 
       <section aria-labelledby="composer-title" className="surface overflow-hidden">
-        <h2 id="composer-title" className="sr-only">Create a share</h2>
         <Tabs value={mode} onValueChange={v => setMode(v as Mode)}>
-          <div className="px-4 pt-4 sm:px-6 sm:pt-6">
-            <TabsList className="w-full sm:w-auto">
-              <TabsTrigger value="text" disabled={busy} className="sm:min-w-36">
-                <Type aria-hidden /> Text or code
-              </TabsTrigger>
-              <TabsTrigger value="files" disabled={busy} className="sm:min-w-36">
+          <div className="flex min-h-[4.25rem] flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6">
+            <h2 id="composer-title" className="sr-only">Send</h2>
+            <TabsList aria-label="Share content" className="h-10 rounded-lg border border-border bg-muted/65 p-0.5">
+              <TabsTrigger value="files" disabled={busy} className="h-8 rounded-md px-3 sm:min-w-24 sm:px-4">
                 <Paperclip aria-hidden /> Files
                 {files.length > 0 && (
-                  <span className="rounded-full bg-primary px-1.5 text-[11px] font-semibold leading-5 text-primary-foreground">
+                  <span className="hidden rounded bg-secondary px-1.5 font-mono text-[10px] font-semibold leading-5 text-secondary-foreground sm:inline">
                     {files.length}
                   </span>
                 )}
               </TabsTrigger>
+              <TabsTrigger value="text" disabled={busy} className="h-8 rounded-md px-3 sm:min-w-28 sm:px-4">
+                <Type className="hidden sm:block" aria-hidden /> Text or code
+              </TabsTrigger>
             </TabsList>
+            {mode === "files" && (
+              <label htmlFor="opt-nearby" className="flex cursor-pointer items-center gap-2.5 text-sm font-medium">
+                <Radio className={cn("hidden size-4 sm:block", nearby ? "text-gold" : "text-muted-foreground")} aria-hidden />
+                <span>Nearby</span>
+                <Switch id="opt-nearby" aria-label="Send nearby" checked={nearby} onCheckedChange={setNearby} disabled={busy} />
+              </label>
+            )}
           </div>
 
           <div className="p-4 sm:p-6">
@@ -305,38 +326,36 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
               </div>
             </TabsContent>
 
-            <TabsContent value="files" className="mt-0">
-              <FileDropzone
-                files={files}
-                onAdd={addFiles}
-                onRemove={id => {
-                  const next = files.filter(f => f.id !== id)
-                  filesRef.current = next
-                  setFiles(next)
-                }}
-                onClear={() => {
-                  filesRef.current = []
-                  setFiles([])
-                }}
-                disabled={busy}
-              />
+            <TabsContent value="files" className="mt-0 space-y-4">
+              {progress ? <UploadActivity progress={progress} count={files.length} onCancel={() => uploadController.current?.abort()} /> : (
+                <>
+                  <FileDropzone
+                    files={files}
+                    limits={nearby ? NEARBY_FILE_LIMITS : CLOUD_FILE_LIMITS}
+                    nearby={nearby}
+                    onAdd={addFiles}
+                    onRemove={id => {
+                      const next = files.filter(f => f.id !== id)
+                      filesRef.current = next
+                      setFiles(next)
+                    }}
+                    onClear={() => {
+                      filesRef.current = []
+                      setFiles([])
+                    }}
+                    disabled={busy}
+                  />
+                  {cloudBlocked && (
+                    <p role="status" className="rounded-xl border border-gold-soft/35 bg-secondary/70 px-3.5 py-2.5 text-sm text-secondary-foreground">
+                      These files exceed the cloud limit. Turn on <strong>Send nearby</strong> to keep them in the transfer.
+                    </p>
+                  )}
+                  {uploadError && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">{uploadError}</p>}
+                </>
+              )}
             </TabsContent>
 
-            <div className="mt-5 space-y-5 border-t border-border pt-5">
-              {mode === "files" && (
-                <OptionTile
-                  id="opt-nearby"
-                  title="Send nearby"
-                  description="Use a 4-digit PIN to transfer directly on the same Wi-Fi."
-                  checked={nearby}
-                  onChange={setNearby}
-                  disabled={busy}
-                />
-              )}
-              {!sendLocally && (
-                <ExpiryPicker value={expiration} onChange={setExpiration} filesOnly={mode === "files"} disabled={busy} />
-              )}
-
+            {!progress && <div className="mt-5 space-y-4 border-t border-border pt-4">
               {mode === "text" && (
                 <div className="grid gap-3 sm:grid-cols-2">
                   <OptionTile
@@ -345,6 +364,7 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
                     description="Anyone with the link can edit"
                     checked={allowEditing}
                     onChange={setAllowEditing}
+                    disabled={busy}
                   />
                   <OptionTile
                     id="opt-paste"
@@ -352,13 +372,19 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
                     description="Shares instantly when you paste"
                     checked={autoShare}
                     onChange={changeAutoShare}
+                    disabled={busy}
                   />
                 </div>
               )}
 
-              <div>
-                <Button size="lg" className="w-full" disabled={busy || !canSubmit} onClick={() => void submit()}>
-                  {busy ? <Loader2 className="animate-spin" /> : <Send />}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {sendLocally ? (
+                  <span className="text-sm text-muted-foreground">Pair with a 4-digit PIN</span>
+                ) : (
+                  <ExpiryPicker value={expiration} onChange={setExpiration} filesOnly={mode === "files"} disabled={busy} />
+                )}
+                <Button size="lg" className="ml-auto w-full rounded-lg sm:w-auto" disabled={busy || !canSubmit} onClick={() => void submit()}>
+                  {busy ? <Loader2 className="animate-spin" /> : mode === "files" && !nearby ? <CloudUpload /> : <Send />}
                   {label}
                   {mode === "text" && !busy && (
                     <kbd className="ml-1 hidden rounded border border-primary-foreground/25 px-1.5 py-0.5 font-mono text-[10.5px] font-normal opacity-70 sm:inline">
@@ -366,9 +392,8 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
                     </kbd>
                   )}
                 </Button>
-                {progress !== null && <Progress value={progress * 100} className="mt-3" aria-label="Upload progress" />}
               </div>
-            </div>
+            </div>}
           </div>
         </Tabs>
       </section>

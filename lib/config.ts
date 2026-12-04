@@ -8,6 +8,9 @@ export const MAX_FILES = 10
 export const MAX_FILE_SIZE = 100 * MB          // per file
 export const MAX_TOTAL_FILES_SIZE = 500 * MB   // per share
 export const MAX_FILENAME_LENGTH = 200
+export const CLOUD_FILE_LIMITS = { file: MAX_FILE_SIZE, total: MAX_TOTAL_FILES_SIZE }
+export const NEARBY_FILE_LIMITS = { file: 1024 * MB, total: 2048 * MB }
+export type FileLimits = typeof CLOUD_FILE_LIMITS
 
 // ─── Text ─────────────────────────────────────────────────
 // Text travels through a Vercel function (4.5MB body cap), so keep a safe margin.

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { ArrowRight, Code2, FileText, Files, Loader2, Paperclip } from "lucide-react"
+import { ArrowDownToLine, ArrowRight, Code2, FileText, Files, Loader2, Paperclip } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { NearbyReceiver } from "@/components/home/nearby-transfer"
@@ -115,12 +115,11 @@ export function ReceiveCard({ className, refreshKey }: { className?: string; ref
   }
 
   return (
-    <section aria-labelledby="receive-title" className={cn("surface p-5 sm:p-6", className)}>
-      <p className="eyebrow">Receive</p>
-      <h2 id="receive-title" className="mt-2 text-2xl leading-tight">Have a code?</h2>
-      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-        Enter a 4-digit nearby PIN or a {CODE_LENGTH}-digit share code.
-      </p>
+    <section aria-labelledby="receive-title" className={cn("surface p-4 sm:p-5 md:px-6 md:py-6", className)}>
+      <div className="flex items-center gap-2.5">
+        <ArrowDownToLine className="size-4 text-muted-foreground" aria-hidden />
+        <h2 id="receive-title" className="text-[16px] font-semibold">Receive</h2>
+      </div>
 
       <form
         onSubmit={e => {
@@ -135,18 +134,28 @@ export function ReceiveCard({ className, refreshKey }: { className?: string; ref
           aria-label={`4-digit nearby PIN, ${CODE_LENGTH}-digit code, or share link`}
           aria-invalid={!!error}
           aria-describedby={error ? "receive-error" : undefined}
-          placeholder="PIN or share code"
+          placeholder="PIN, code, or link"
           autoComplete="off"
           autoCapitalize="off"
           inputMode={isDigits ? "numeric" : "text"}
           spellCheck={false}
           disabled={opening}
-          className={cn("h-12 flex-1 font-mono", isDigits && "text-lg tracking-[0.18em] md:text-lg")}
+          className={cn("h-11 min-w-0 flex-1 rounded-lg placeholder:font-sans placeholder:text-sm placeholder:tracking-normal", isDigits && "font-mono text-lg tracking-[0.12em] md:text-lg")}
         />
-        <Button type="submit" size="lg" disabled={!value.trim() || opening} aria-label="Open share" className="px-4">
+        <Button type="submit" size="icon" disabled={!value.trim() || opening} aria-label="Open share" className="size-11 rounded-lg">
           {opening ? <Loader2 className="animate-spin" /> : <ArrowRight />}
         </Button>
       </form>
+      <dl className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground md:mt-5 md:grid md:gap-2.5 md:border-t md:border-border md:pt-4">
+        <div className="flex items-center justify-between gap-2">
+          <dt>Nearby PIN</dt>
+          <dd className="font-mono text-foreground">4 digits</dd>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <dt>Share code</dt>
+          <dd className="font-mono text-foreground">{CODE_LENGTH} digits</dd>
+        </div>
+      </dl>
       {error && (
         <p id="receive-error" role="alert" className="mt-2 text-sm text-destructive">
           {error}

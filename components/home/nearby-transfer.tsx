@@ -2,8 +2,10 @@
 
 import { useEffect, useRef, useState } from "react"
 import { Check, Download, Loader2, Radio } from "lucide-react"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
+import { TransferMotion } from "@/components/home/upload-activity"
 import { formatCountdown, formatFileSize } from "@/lib/format"
 import {
   endNearbySession,
@@ -13,6 +15,7 @@ import {
   type JoinedNearbySession,
   type NearbySession,
 } from "@/lib/nearby-client"
+import type { ReceivedFile, ReceivedFiles } from "@/lib/nearby-files"
 import type { StagedFile } from "@/lib/stage-files"
 import { cn } from "@/lib/utils"
 
@@ -53,7 +56,7 @@ export function NearbySender({
   files: StagedFile[]
   session: NearbySession
   onBack: () => void
-  onCloud: () => void
+  onCloud?: () => void
   onDone: () => void
 }) {
   const [state, setState] = useState<"waiting" | "connecting" | "sending" | "done" | "failed">("waiting")
@@ -113,7 +116,7 @@ export function NearbySender({
         <span className="rounded-xl bg-secondary p-2.5 text-gold">
           {state === "done" ? <Check className="size-5" aria-hidden /> : <Radio className="size-5" aria-hidden />}
         </span>
-        <h2 ref={heading} tabIndex={-1} id="nearby-send-title" className="text-xl">
+        <h2 ref={heading} tabIndex={-1} id="nearby-send-title" className="font-display text-[1.5rem] font-bold tracking-tight">
           {state === "done" ? "Files sent" : "Send nearby"}
         </h2>
       </div>
@@ -136,15 +139,25 @@ export function NearbySender({
           )}
         </>
       )}
-      {state === "connecting" && <p role="status" className="text-sm text-muted-foreground">Opening a direct connection…</p>}
-      {state === "sending" && <TransferProgress percent={progress} action="Sending files directly" />}
+      {state === "connecting" && (
+        <div className="upload-activity">
+          <TransferMotion stage="preparing" nearby />
+          <p role="status" className="text-center text-sm text-muted-foreground">Opening a direct connection…</p>
+        </div>
+      )}
+      {state === "sending" && (
+        <div className="upload-activity">
+          <TransferMotion stage="transferring" progress={progress} nearby />
+          <TransferProgress percent={progress} action="Sending files directly" />
+        </div>
+      )}
       {state === "done" && <p role="status" className="text-sm text-muted-foreground">The receiver got {count}.</p>}
       {failed && <p role="alert" className="text-sm text-destructive">{expired ? "The PIN expired. Get a new one to try again." : error}</p>}
       <div className="flex flex-wrap gap-2">
         {state === "done" ? <Button onClick={onDone}>Done</Button> : (
           <Button variant="outline" onClick={() => leave(onBack)}>{failed ? "Back to files" : "Cancel"}</Button>
         )}
-        {failed && <Button onClick={() => leave(onCloud)}>Switch to cloud upload</Button>}
+        {failed && onCloud && <Button onClick={() => leave(onCloud)}>Switch to cloud upload</Button>}
       </div>
     </section>
   )
@@ -159,9 +172,11 @@ export function NearbyReceiver({
 }) {
   const [state, setState] = useState<"waiting" | "connecting" | "receiving" | "done" | "failed">("waiting")
   const [progress, setProgress] = useState(0)
-  const [files, setFiles] = useState<File[]>([])
+  const [files, setFiles] = useState<ReceivedFile[]>([])
   const [error, setError] = useState("")
   const heading = useRef<HTMLHeadingElement>(null)
+  const transfer = useRef<ReceivedFiles | null>(null)
+  const downloadStarted = useRef(false)
 
   useEffect(() => {
     const pending = new AbortController()
@@ -170,8 +185,12 @@ export function NearbyReceiver({
       setState("receiving")
       setProgress(percent)
     }).then(received => {
-      if (pending.signal.aborted) return
-      setFiles(received)
+      if (pending.signal.aborted) {
+        received.release?.(false)
+        return
+      }
+      transfer.current = received
+      setFiles(received.files)
       setState("done")
     }).catch(err => {
       if (pending.signal.aborted) return
@@ -179,23 +198,32 @@ export function NearbyReceiver({
       setState("failed")
       void endNearbySession(session)
     })
-    return () => pending.abort()
+    return () => {
+      pending.abort()
+      transfer.current?.release?.(downloadStarted.current)
+      transfer.current = null
+    }
   }, [session])
 
-  const download = (file: File) => {
-    const url = URL.createObjectURL(file)
-    const link = document.createElement("a")
-    link.href = url
-    link.download = file.name
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 30_000)
+  const download = async (file: ReceivedFile) => {
+    downloadStarted.current = true
+    try {
+      const url = URL.createObjectURL(await file.open())
+      const link = document.createElement("a")
+      link.href = url
+      link.download = file.name
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    } catch {
+      toast.error("The browser couldn't open the received file. Try saving it again.")
+    }
   }
 
   return (
     <section aria-labelledby="nearby-receive-title" className={cn("surface animate-fade-up space-y-4 p-5 sm:p-6", className)}>
-      <h2 ref={heading} tabIndex={-1} id="nearby-receive-title" className="text-xl">
+      <h2 ref={heading} tabIndex={-1} id="nearby-receive-title" className="font-display text-[1.5rem] font-bold tracking-tight">
         {state === "done" ? "Files received" : "Receive nearby"}
       </h2>
       {state === "waiting" && (
@@ -214,7 +242,7 @@ export function NearbyReceiver({
                 <p title={file.name} className="truncate text-sm font-medium">{file.name}</p>
                 <p className="text-xs text-muted-foreground">{formatFileSize(file.size)}</p>
               </div>
-              <Button variant="outline" size="icon" onClick={() => download(file)} aria-label={`Save ${file.name}`}>
+              <Button variant="outline" size="icon" onClick={() => void download(file)} aria-label={`Save ${file.name}`}>
                 <Download aria-hidden />
               </Button>
             </li>

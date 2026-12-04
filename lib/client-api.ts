@@ -29,11 +29,11 @@ export async function request<T>(input: string, init?: RequestInit): Promise<T> 
   return body as T
 }
 
-const post = (url: string, body: unknown) =>
-  request<any>(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+const post = <T>(url: string, body: unknown, signal?: AbortSignal) =>
+  request<T>(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal })
 
 export const createTextShare = (input: { text: string; ttl: number; allowEditing: boolean; isCode: boolean }) =>
-  post('/api/share', { kind: 'text', ...input }) as Promise<CreatedShare>
+  post<CreatedShare>('/api/share', { kind: 'text', ...input })
 
 export const getShare = (ref: string) => request<PublicShare>(`/api/share/${encodeURIComponent(ref)}`)
 
@@ -45,11 +45,15 @@ export const updateShareText = (ref: string, text: string) =>
   })
 
 // ─── Files ────────────────────────────────────────────────
-function putWithProgress(url: string, file: File, contentType: string, onProgress: (loaded: number) => void): Promise<void> {
+function putWithProgress(url: string, file: File, contentType: string, onProgress: (loaded: number) => void, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('PUT', url)
     xhr.setRequestHeader('Content-Type', contentType)
+    const abort = () => xhr.abort()
+    signal.addEventListener('abort', abort, { once: true })
+    xhr.onloadend = () => signal.removeEventListener('abort', abort)
     xhr.upload.onprogress = e => e.lengthComputable && onProgress(e.loaded)
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) return resolve()
@@ -63,43 +67,67 @@ function putWithProgress(url: string, file: File, contentType: string, onProgres
       const devHint = process.env.NODE_ENV === 'production' ? '' : ` [dev: add ${window.location.origin} to the R2 bucket CORS AllowedOrigins, or open the site via http://localhost:3000]`
       reject(new Error(`Upload of "${file.name}" failed. Check your connection and try again.${devHint}`))
     }
-    xhr.onabort = () => reject(new Error('Upload cancelled'))
+    xhr.onabort = () => reject(signal.reason ?? new Error('Upload cancelled'))
     xhr.send(file)
   })
 }
+
+export type UploadProgress =
+  | { stage: 'preparing' | 'finishing'; total: number }
+  | { stage: 'uploading'; total: number; uploaded: number }
 
 /** Presign -> PUT every file straight to storage (3 at a time) -> finalize into a share. */
 export async function createFileShare(
   files: File[],
   ttl: number,
-  onProgress?: (fraction: number) => void,
+  onProgress: (progress: UploadProgress) => void,
+  cancel: AbortSignal,
 ): Promise<CreatedShare> {
-  const signed = await post('/api/upload', {
-    files: files.map(f => ({ name: f.name, type: f.type || 'application/octet-stream', size: f.size })),
-  })
   const total = files.reduce((s, f) => s + f.size, 0)
-  const loaded = new Array(files.length).fill(0)
-  const report = () => onProgress?.(Math.min(1, loaded.reduce((a, b) => a + b, 0) / total))
+  const active = new AbortController()
+  const cancelUpload = () => active.abort(cancel.reason)
+  cancel.addEventListener('abort', cancelUpload, { once: true })
+  const signal = active.signal
+  try {
+    cancel.throwIfAborted()
+    onProgress({ stage: 'preparing', total })
+    const signed = await post<{ uploadId: string; files: { key: string; uploadUrl: string; contentType: string }[] }>('/api/upload', {
+      files: files.map(f => ({ name: f.name, type: f.type || 'application/octet-stream', size: f.size })),
+    }, signal)
+    const loaded: number[] = new Array(files.length).fill(0)
+    const report = () => {
+      if (!signal.aborted) onProgress({ stage: 'uploading', total, uploaded: loaded.reduce((a, b) => a + b, 0) })
+    }
+    report()
 
-  let next = 0
-  await Promise.all(
-    Array.from({ length: Math.min(3, files.length) }, async () => {
-      while (next < files.length) {
-        const i = next++
-        await putWithProgress(signed.files[i].uploadUrl, files[i], signed.files[i].contentType, n => {
-          loaded[i] = n
+    let next = 0
+    await Promise.all(
+      Array.from({ length: Math.min(3, files.length) }, async () => {
+        while (next < files.length) {
+          signal.throwIfAborted()
+          const i = next++
+          await putWithProgress(signed.files[i].uploadUrl, files[i], signed.files[i].contentType, n => {
+            loaded[i] = Math.min(n, files[i].size)
+            report()
+          }, signal)
+          loaded[i] = files[i].size
           report()
-        })
-        loaded[i] = files[i].size
-        report()
-      }
-    }),
-  )
+        }
+      }),
+    )
 
-  return post('/api/share', {
-    kind: 'files',
-    uploadId: signed.uploadId,
-    ttl,
-    files: files.map((f, i) => ({ key: signed.files[i].key, name: f.name })),
-  })
+    signal.throwIfAborted()
+    onProgress({ stage: 'finishing', total })
+    return await post<CreatedShare>('/api/share', {
+      kind: 'files',
+      uploadId: signed.uploadId,
+      ttl,
+      files: files.map((f, i) => ({ key: signed.files[i].key, name: f.name })),
+    }, signal)
+  } catch (error) {
+    active.abort(error)
+    throw error
+  } finally {
+    cancel.removeEventListener('abort', cancelUpload)
+  }
 }

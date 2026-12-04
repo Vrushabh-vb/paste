@@ -1,23 +1,25 @@
 "use client"
 
 import { useRef } from "react"
-import { CloudUpload, Plus, X } from "lucide-react"
+import { ArrowUpFromLine, Plus, Radio, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { FileIcon } from "@/components/file-icon"
-import { MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_FILES_SIZE, MB } from "@/lib/config"
+import { MAX_FILES, type FileLimits } from "@/lib/config"
 import { formatFileSize } from "@/lib/format"
 import type { StagedFile } from "@/lib/stage-files"
 import { cn } from "@/lib/utils"
 
 interface FileDropzoneProps {
   files: StagedFile[]
+  limits: FileLimits
+  nearby: boolean
   onAdd: (files: File[]) => void
   onRemove: (id: string) => void
   onClear: () => void
   disabled?: boolean
 }
 
-export function FileDropzone({ files, onAdd, onRemove, onClear, disabled }: FileDropzoneProps) {
+export function FileDropzone({ files, limits, nearby, onAdd, onRemove, onClear, disabled }: FileDropzoneProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const total = files.reduce((s, f) => s + f.size, 0)
   const hasFiles = files.length > 0
@@ -44,8 +46,8 @@ export function FileDropzone({ files, onAdd, onRemove, onClear, disabled }: File
         onClick={pick}
         disabled={disabled}
         className={cn(
-          "group flex w-full flex-col items-center justify-center rounded-2xl border border-dashed border-input bg-muted/40 text-center transition-colors hover:border-gold-soft hover:bg-muted/70 disabled:opacity-60",
-          hasFiles ? "gap-1 px-4 py-5" : "gap-3 px-6 py-12 sm:py-14",
+          "drop-area group flex w-full flex-col items-center justify-center rounded-xl border border-dashed border-input text-center transition-colors duration-200 disabled:opacity-60",
+          hasFiles ? "gap-1 px-4 py-4" : "gap-4 px-4 py-8 sm:min-h-[14rem]",
         )}
       >
         {hasFiles ? (
@@ -54,27 +56,27 @@ export function FileDropzone({ files, onAdd, onRemove, onClear, disabled }: File
           </span>
         ) : (
           <>
-            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-card text-gold shadow-sm ring-1 ring-border transition-transform duration-300 group-hover:-translate-y-0.5">
-              <CloudUpload className="h-5 w-5" aria-hidden />
+            <span className="grid size-12 place-items-center rounded-xl border border-border bg-card text-foreground shadow-sm transition-transform duration-200 group-hover:-translate-y-0.5">
+              {nearby ? <Radio className="size-5 text-gold" aria-hidden /> : <ArrowUpFromLine className="size-5" aria-hidden />}
             </span>
             <span className="space-y-1">
-              <span className="block text-[15px] font-medium">
-                Drop files anywhere, or <span className="underline decoration-gold-soft underline-offset-4">browse</span>
-              </span>
-              <span className="block text-sm text-muted-foreground">
-                Images, video, zips, documents · up to {MAX_FILE_SIZE / MB} MB each
-              </span>
-              <span className="block text-xs text-muted-foreground/80">You can also paste a screenshot with Ctrl+V</span>
+              <span className="block text-base font-semibold tracking-tight">Drop your files here</span>
+              <span className="block text-sm text-muted-foreground">or <span className="font-medium text-foreground underline decoration-input underline-offset-4">browse files</span></span>
             </span>
           </>
         )}
       </button>
+      <p className="px-0.5 text-xs leading-relaxed text-muted-foreground">
+        <span className="font-medium text-foreground">{nearby ? "Nearby transfer" : "Cloud upload"}</span>
+        {" · "}{formatFileSize(limits.file)} per file · {formatFileSize(limits.total)} total
+        {nearby && <span className="mt-0.5 block">Larger files need available browser storage on the receiving device.</span>}
+      </p>
 
       {hasFiles && (
         <div className="animate-fade-in space-y-3">
           <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
             <span className="tabular">
-              {files.length} of {MAX_FILES} files · {formatFileSize(total)} of {MAX_TOTAL_FILES_SIZE / MB} MB
+              {files.length} of {MAX_FILES} files · {formatFileSize(total)} selected
             </span>
             <button type="button" onClick={onClear} disabled={disabled} className="rounded font-medium transition-colors hover:text-destructive">
               Remove all

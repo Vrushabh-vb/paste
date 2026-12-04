@@ -1,6 +1,6 @@
 "use client"
 
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { ChevronDown, Clock3 } from "lucide-react"
 import { EXPIRATION_OPTIONS, MAX_FILE_TTL_SECONDS } from "@/lib/config"
 
 const SHORT: Record<string, string> = {
@@ -24,31 +24,22 @@ interface ExpiryPickerProps {
 
 export function ExpiryPicker({ value, onChange, filesOnly, disabled }: ExpiryPickerProps) {
   return (
-    <div className="space-y-2.5">
-      <div className="flex items-baseline justify-between">
-        <span id="expiry-label" className="eyebrow">Delete after</span>
-        {filesOnly && <span className="text-xs text-muted-foreground">Files are kept for 24 hours at most</span>}
-      </div>
-      <ToggleGroup
-        type="single"
-        variant="outline"
-        size="sm"
-        value={value}
-        onValueChange={v => v && onChange(v)}
-        disabled={disabled}
-        aria-labelledby="expiry-label"
-      >
-        {Object.entries(SHORT).map(([key, label]) => (
-          <ToggleGroupItem
-            key={key}
-            value={key}
-            disabled={filesOnly && EXPIRATION_OPTIONS[key] > MAX_FILE_TTL_SECONDS}
-            className="tabular"
-          >
-            {label}
-          </ToggleGroupItem>
-        ))}
-      </ToggleGroup>
-    </div>
+    <label className="flex items-center gap-2.5 text-sm text-muted-foreground">
+      <Clock3 className="size-4 shrink-0" aria-hidden />
+      <span>Expires in</span>
+      <span className="relative">
+        <select
+          value={value}
+          onChange={event => onChange(event.target.value)}
+          disabled={disabled}
+          className="h-10 appearance-none rounded-lg border border-border bg-card pl-3 pr-8 text-sm font-medium text-foreground disabled:opacity-60"
+        >
+          {Object.entries(SHORT).filter(([key]) => !filesOnly || EXPIRATION_OPTIONS[key] <= MAX_FILE_TTL_SECONDS).map(([key, label]) => (
+            <option key={key} value={key}>{label}</option>
+          ))}
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2" aria-hidden />
+      </span>
+    </label>
   )
 }

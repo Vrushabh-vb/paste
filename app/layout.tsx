@@ -1,6 +1,6 @@
 import type React from "react"
 import type { Metadata, Viewport } from "next"
-import { Geist_Mono, Inter } from "next/font/google"
+import { Bricolage_Grotesque, Geist_Mono, Inter } from "next/font/google"
 import "./globals.css"
 import { Providers } from "./providers"
 import { BackgroundFX } from "@/components/background-fx"
@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils"
 // the open-source face designed to sit closest to it. "opsz" lets Inter switch to its tighter Display cut at large sizes.
 const fontInter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap", axes: ["opsz"] })
 const fontMono = Geist_Mono({ subsets: ["latin"], variable: "--font-mono", display: "swap" })
+const fontDisplay = Bricolage_Grotesque({ subsets: ["latin"], variable: "--font-display", display: "swap" })
 
 export const metadata: Metadata = {
   title: { default: "PlainText: share text and files instantly", template: "%s · PlainText" },
@@ -20,8 +21,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f7f5f0" },
-    { media: "(prefers-color-scheme: dark)", color: "#0d0e11" },
+    { media: "(prefers-color-scheme: light)", color: "#f6f5f4" },
+    { media: "(prefers-color-scheme: dark)", color: "#131314" },
   ],
   width: "device-width",
   initialScale: 1,
@@ -30,7 +31,7 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={cn("min-h-screen font-sans", fontInter.variable, fontMono.variable)}>
+      <body className={cn("min-h-screen font-sans", fontInter.variable, fontMono.variable, fontDisplay.variable)}>
         <a
           href="#main"
           className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-lg focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"

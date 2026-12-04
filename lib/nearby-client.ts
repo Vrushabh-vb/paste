@@ -1,10 +1,20 @@
 import { request } from '@/lib/client-api'
-import { MAX_FILENAME_LENGTH, MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_FILES_SIZE } from '@/lib/config'
+import { CLOUD_FILE_LIMITS, NEARBY_FILE_LIMITS } from '@/lib/config'
+import {
+  createNearbyStorage,
+  DISK_BATCH_BYTES,
+  DISK_CHANNEL,
+  DISK_CHUNK_BYTES,
+  nearbyFileName,
+  needsDisk,
+  readNearbyManifest,
+  type NearbyFile,
+  type ReceivedFiles,
+} from '@/lib/nearby-files'
 
 export type NearbySession = { pin: string; token: string; expiresInMs: number }
 export type JoinedNearbySession = NearbySession & { comparison: string }
 type Signals = { comparison?: string; offer?: string; answer?: string; closed?: boolean }
-type FileInfo = { name: string; size: number }
 
 const endpoint = '/api/nearby'
 const chunkBytes = 16 * 1024
@@ -109,15 +119,22 @@ function newPeer(signal: AbortSignal) {
   return { peer, close }
 }
 
-const fileName = (name: string) =>
-  Array.from(name.replace(/[\u0000-\u001f\u007f/\\]/g, '_').trim()).slice(0, MAX_FILENAME_LENGTH).join('') || 'file'
+async function checkReceipt(channel: RTCDataChannel, expected: string, signal: AbortSignal) {
+  const receipt = await waitForEvent(channel, 'message', signal, 40_000, stalled) as MessageEvent
+  if (typeof receipt.data === 'string' && receipt.data.startsWith('error:')) {
+    throw new Error(receipt.data.slice(6, 256))
+  }
+  if (receipt.data !== expected) throw new Error('The receiver could not confirm the transfer.')
+}
 
 export async function sendNearbyFiles(
   session: NearbySession, files: File[], signal: AbortSignal, onProgress: (pct: number) => void,
 ) {
   const { peer, close } = newPeer(signal)
   try {
-    const channel = peer.createDataChannel('files')
+    const manifest = files.map(file => ({ name: nearbyFileName(file.name), size: file.size }))
+    const disk = needsDisk(manifest)
+    const channel = peer.createDataChannel(disk ? DISK_CHANNEL : 'files')
     await sendSignal(session, await localSignal(peer, await peer.createOffer(), signal), signal)
     const answer = await waitForNearbySignal(session, 'answer', signal)
     await peer.setRemoteDescription({ type: 'answer', sdp: answer })
@@ -125,57 +142,49 @@ export async function sendNearbyFiles(
       await waitForEvent(channel, 'open', signal, connectionTimeout, 'A direct connection could not be opened. Check that both devices are on the same Wi-Fi.')
     }
 
-    const manifest = files.map(file => ({ name: fileName(file.name), size: file.size }))
     const total = manifest.reduce((sum, file) => sum + file.size, 0)
-    const messageSize = peer.sctp?.maxMessageSize || chunkBytes
-    const chunkSize = Math.min(messageSize, chunkBytes)
+    const preferredChunk = disk ? DISK_CHUNK_BYTES : chunkBytes
+    const chunkSize = Math.min(peer.sctp?.maxMessageSize || preferredChunk, preferredChunk)
     channel.bufferedAmountLowThreshold = bufferLimit / 4
     channel.send(JSON.stringify(manifest))
+    if (disk) await checkReceipt(channel, 'ready', signal)
+
     let sent = 0
     let progress = 0
     onProgress(0)
     for (const file of files) {
-      for (let offset = 0; offset < file.size; offset += chunkSize) {
-        signal.throwIfAborted()
-        if (channel.readyState !== 'open') throw new Error(stalled)
-        if (channel.bufferedAmount > bufferLimit) {
-          await waitForEvent(channel, 'bufferedamountlow', signal, 40_000, stalled)
+      for (let offset = 0; offset < file.size; ) {
+        const end = disk ? Math.min(file.size, offset + DISK_BATCH_BYTES) : file.size
+        while (offset < end) {
+          signal.throwIfAborted()
+          if (channel.readyState !== 'open') throw new Error(stalled)
+          if (channel.bufferedAmount > bufferLimit) {
+            await waitForEvent(channel, 'bufferedamountlow', signal, 40_000, stalled)
+          }
+          const part = await file.slice(offset, Math.min(end, offset + chunkSize)).arrayBuffer()
+          channel.send(part)
+          sent += part.byteLength
+          offset += part.byteLength
+          const next = Math.min(99, Math.floor(100 * sent / total))
+          if (next !== progress) onProgress(progress = next)
         }
-        const part = await file.slice(offset, offset + chunkSize).arrayBuffer()
-        channel.send(part)
-        sent += part.byteLength
-        const next = Math.min(99, Math.floor(100 * sent / total))
-        if (next !== progress) onProgress(progress = next)
+        if (disk) {
+          channel.send('flush')
+          await checkReceipt(channel, 'written', signal)
+        }
       }
     }
     channel.send('complete')
-    const receipt = await waitForEvent(channel, 'message', signal, 40_000, stalled) as MessageEvent
-    if (receipt.data !== 'received') throw new Error('The receiver could not confirm the transfer.')
+    await checkReceipt(channel, 'received', signal)
   } finally {
     close()
   }
 }
 
-function parseManifest(message: string): FileInfo[] {
-  const entries: unknown = JSON.parse(message)
-  if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_FILES) throw new Error('Invalid nearby file list.')
-  let total = 0
-  const files: FileInfo[] = []
-  for (const file of entries) {
-    if (typeof file?.name !== 'string' || !Number.isInteger(file.size) || file.size < 1 || file.size > MAX_FILE_SIZE) {
-      throw new Error('Invalid nearby file details.')
-    }
-    total += file.size
-    files.push({ name: fileName(file.name), size: file.size })
-  }
-  if (total > MAX_TOTAL_FILES_SIZE) throw new Error('The nearby files exceed the transfer limit.')
-  return files
-}
-
-function collectFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: (pct: number) => void): Promise<File[]> {
+function collectFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: (pct: number) => void): Promise<ReceivedFiles> {
   channel.binaryType = 'arraybuffer'
   return new Promise((resolve, reject) => {
-    let manifest: FileInfo[] | null = null
+    let manifest: NearbyFile[] | null = null
     let parts: ArrayBuffer[] = []
     let received = 0
     let fileBytes = 0
@@ -203,7 +212,7 @@ function collectFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: 
       lastMessage = performance.now()
       try {
         if (!manifest && typeof data === 'string' && data.length <= 16_384) {
-          manifest = parseManifest(data)
+          manifest = readNearbyManifest(data, CLOUD_FILE_LIMITS)
           total = manifest.reduce((sum, file) => sum + file.size, 0)
           onProgress(0)
           return
@@ -211,7 +220,7 @@ function collectFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: 
         if (data === 'complete' && manifest && files.length === manifest.length) {
           channel.send('received')
           cleanup()
-          resolve(files)
+          resolve({ files: files.map(file => ({ name: file.name, size: file.size, open: async () => file })) })
           return
         }
         const file = manifest?.[files.length]
@@ -241,6 +250,126 @@ function collectFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: 
   })
 }
 
+function collectDiskFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: (pct: number) => void): Promise<ReceivedFiles> {
+  channel.binaryType = 'arraybuffer'
+  return new Promise((resolve, reject) => {
+    let manifest: NearbyFile[] | undefined
+    let storage: Awaited<ReturnType<typeof createNearbyStorage>> | undefined
+    let writer: FileSystemWritableFileStream | undefined
+    let handle: FileSystemFileHandle | undefined
+    let pending = Promise.resolve()
+    let writing = false
+    let finished = false
+    let parts: ArrayBuffer[] = []
+    let buffered = 0
+    let written = 0
+    let fileWritten = 0
+    let total = 0
+    let progress = 0
+    let lastMessage = performance.now()
+    const files: ReceivedFiles['files'] = []
+    const timer = setInterval(() => {
+      if (performance.now() - lastMessage > 40_000) fail(new Error(stalled))
+    }, 2000)
+
+    function detach() {
+      finished = true
+      clearInterval(timer)
+      signal.removeEventListener('abort', abort)
+      channel.removeEventListener('close', disconnected)
+      channel.removeEventListener('error', disconnected)
+      channel.removeEventListener('message', receive)
+    }
+
+    function fail(error: unknown) {
+      if (finished) return
+      detach()
+      parts = []
+      if (channel.readyState === 'open' && !signal.aborted && error instanceof Error) {
+        try { channel.send(`error:${error.message.slice(0, 250)}`) } catch { /* connection closed */ }
+      }
+      void pending.catch(() => undefined).then(async () => {
+        await writer?.abort().catch(() => undefined)
+        storage?.release(false)
+      })
+      reject(error)
+    }
+
+    const abort = () => fail(signal.reason)
+    const disconnected = () => fail(new Error(stalled))
+
+    async function processControl(message: string) {
+      if (!manifest && message.length <= 16_384) {
+        manifest = readNearbyManifest(message, NEARBY_FILE_LIMITS)
+        total = manifest.reduce((sum, file) => sum + file.size, 0)
+        storage = await createNearbyStorage(total)
+        if (finished) return
+        channel.send('ready')
+        onProgress(0)
+        return
+      }
+      if (message === 'complete' && storage && manifest && files.length === manifest.length && buffered === 0) {
+        channel.send('received')
+        detach()
+        resolve({ files, release: storage.release })
+        return
+      }
+      const file = manifest?.[files.length]
+      if (message !== 'flush' || !file || !storage || buffered === 0) {
+        throw new Error('The sender sent unexpected transfer data.')
+      }
+      if (!writer) {
+        handle = await storage.directory.getFileHandle(String(files.length), { create: true })
+        writer = await handle.createWritable()
+      }
+      if (finished) return
+      await writer.write(new Blob(parts))
+      if (finished) return
+      written += buffered
+      fileWritten += buffered
+      parts = []
+      buffered = 0
+      if (fileWritten === file.size && handle) {
+        await writer.close()
+        if (finished) return
+        const completeFile = handle
+        files.push({ ...file, open: () => completeFile.getFile() })
+        writer = undefined
+        handle = undefined
+        fileWritten = 0
+      }
+      const next = Math.min(99, Math.floor(100 * written / total))
+      if (next !== progress) onProgress(progress = next)
+      channel.send('written')
+    }
+
+    function receive({ data }: MessageEvent) {
+      lastMessage = performance.now()
+      if (writing) return fail(new Error('The sender did not wait for the receiver to write to disk.'))
+      if (typeof data === 'string') {
+        writing = true
+        pending = processControl(data).then(() => { writing = false })
+        void pending.catch(fail)
+        return
+      }
+      const file = manifest?.[files.length]
+      if (!storage || !file || !(data instanceof ArrayBuffer) || data.byteLength === 0 ||
+        data.byteLength > DISK_CHUNK_BYTES || buffered + data.byteLength > DISK_BATCH_BYTES ||
+        fileWritten + buffered + data.byteLength > file.size) {
+        return fail(new Error('The sender sent an unexpected file chunk.'))
+      }
+      parts.push(data)
+      buffered += data.byteLength
+    }
+
+    signal.addEventListener('abort', abort, { once: true })
+    channel.addEventListener('close', disconnected, { once: true })
+    channel.addEventListener('error', disconnected, { once: true })
+    channel.addEventListener('message', receive)
+    if (signal.aborted) abort()
+  })
+}
+
 export async function receiveNearbyFiles(
   session: NearbySession, signal: AbortSignal, onConnecting: () => void, onProgress: (pct: number) => void,
 ) {
@@ -252,7 +381,9 @@ export async function receiveNearbyFiles(
       .then(event => {
         const channel = (event as RTCDataChannelEvent).channel
         channel.addEventListener('close', close, { once: true })
-        return collectFiles(channel, signal, onProgress)
+        return channel.label === DISK_CHANNEL
+          ? collectDiskFiles(channel, signal, onProgress)
+          : collectFiles(channel, signal, onProgress)
       })
     const answer = async () => {
       await peer.setRemoteDescription({ type: 'offer', sdp: offer })

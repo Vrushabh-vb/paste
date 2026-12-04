@@ -1,6 +1,7 @@
 // Validation for files the user picked / dropped / pasted, before anything is uploaded.
 // Pure (no DOM) so it is unit-tested. The server re-validates everything; this is for fast, friendly errors.
-import { MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_FILES_SIZE, MB } from "@/lib/config"
+import { CLOUD_FILE_LIMITS, MAX_FILES, type FileLimits } from "@/lib/config"
+import { formatFileSize } from "@/lib/format"
 
 export interface StagedFile {
   id: string
@@ -18,7 +19,7 @@ export interface StageResult {
 let counter = 0
 const nextId = () => `f${Date.now().toString(36)}${(counter++).toString(36)}`
 
-export function stageFiles(existing: StagedFile[], incoming: File[]): StageResult {
+export function stageFiles(existing: StagedFile[], incoming: File[], limits: FileLimits = CLOUD_FILE_LIMITS): StageResult {
   const files = [...existing]
   const errors: string[] = []
   let total = files.reduce((sum, f) => sum + f.size, 0)
@@ -32,12 +33,12 @@ export function stageFiles(existing: StagedFile[], incoming: File[]): StageResul
       errors.push(`"${file.name}" is empty.`)
       continue
     }
-    if (file.size > MAX_FILE_SIZE) {
-      errors.push(`"${file.name}" is larger than ${MAX_FILE_SIZE / MB} MB.`)
+    if (file.size > limits.file) {
+      errors.push(`"${file.name}" is larger than ${formatFileSize(limits.file)}.`)
       continue
     }
-    if (total + file.size > MAX_TOTAL_FILES_SIZE) {
-      errors.push(`"${file.name}" would take the share over ${MAX_TOTAL_FILES_SIZE / MB} MB.`)
+    if (total + file.size > limits.total) {
+      errors.push(`"${file.name}" would take the share over ${formatFileSize(limits.total)}.`)
       continue
     }
     if (files.some(f => f.name === file.name && f.size === file.size && f.rawFile.lastModified === file.lastModified)) {

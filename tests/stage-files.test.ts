@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_FILES_SIZE } from '@/lib/config'
+import { MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_FILES_SIZE, NEARBY_FILE_LIMITS } from '@/lib/config'
+import { needsDisk, readNearbyManifest } from '@/lib/nearby-files'
 import { nameClipboardFile, stageFiles, type StagedFile } from '@/lib/stage-files'
 
 // Real Files are tiny here; for size limits we only need name/size/type/lastModified.
@@ -33,6 +34,20 @@ describe('stageFiles', () => {
     const { files, errors } = stageFiles(first, [fake('f', 1)])
     expect(files).toHaveLength(first.length)
     expect(errors[0]).toMatch(/over 500 MB/)
+  })
+
+  it('stages two 1 GB nearby files and rejects going over either nearby limit', () => {
+    const atLimit = [fake('first', NEARBY_FILE_LIMITS.file), fake('second', NEARBY_FILE_LIMITS.file)]
+    expect(stageFiles([], atLimit).files).toHaveLength(0)
+    const { files, errors } = stageFiles([], [...atLimit, fake('extra', 1)], NEARBY_FILE_LIMITS)
+    expect(files).toHaveLength(2)
+    expect(errors).toHaveLength(1)
+    expect(stageFiles([], [fake('oversize', NEARBY_FILE_LIMITS.file + 1)], NEARBY_FILE_LIMITS).files).toHaveLength(0)
+    expect(needsDisk(files)).toBe(true)
+    const manifest = JSON.stringify(files.map(({ name, size }) => ({ name, size })))
+    expect(readNearbyManifest(manifest, NEARBY_FILE_LIMITS)).toHaveLength(2)
+    expect(() => readNearbyManifest(JSON.stringify([...atLimit, fake('extra', 1)]), NEARBY_FILE_LIMITS))
+      .toThrow(/transfer limit/)
   })
 
   it('stops at the file-count limit with one clear message', () => {

@@ -24,7 +24,8 @@ export function ShareResult({ created, onReset }: { created: CreatedShare; onRes
   // The form was probably scrolled when "Create" was pressed: bring the result into view,
   // and move focus to it so keyboard and screen-reader users land on the new content.
   useEffect(() => {
-    sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    sectionRef.current?.scrollIntoView({ behavior: reduceMotion ? "instant" : "smooth", block: "nearest" })
     headingRef.current?.focus({ preventScroll: true })
   }, [])
 
@@ -37,11 +38,11 @@ export function ShareResult({ created, onReset }: { created: CreatedShare; onRes
   return (
     <section ref={sectionRef} aria-labelledby="result-title" className="surface scroll-mt-24 animate-fade-up overflow-hidden">
       <div className="flex items-center gap-3 border-b border-border px-5 py-4 sm:px-8">
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-success/15 text-success">
+        <span className="share-ready-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-success/15 text-success">
           <Check className="h-4 w-4" aria-hidden />
         </span>
         <div>
-          <h2 ref={headingRef} id="result-title" tabIndex={-1} className="text-xl leading-none outline-none">Your share is ready</h2>
+          <h2 ref={headingRef} id="result-title" tabIndex={-1} className="font-display text-[1.5rem] font-bold leading-none outline-none">Your share is ready</h2>
           <p className="mt-1 text-sm text-muted-foreground">Anyone with the code or the link can open it.</p>
         </div>
       </div>
@@ -52,7 +53,7 @@ export function ShareResult({ created, onReset }: { created: CreatedShare; onRes
             <p className="eyebrow">Code</p>
             <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-3">
               <p
-                className="font-mono text-5xl font-medium tabular tracking-[0.06em] text-gold sm:text-6xl"
+                className="share-ready-code font-mono text-[2.7rem] font-medium tabular tracking-[0.04em] text-gold sm:text-6xl"
                 aria-label={`Code ${created.code.split("").join(" ")}`}
               >
                 {formatCode(created.code)}

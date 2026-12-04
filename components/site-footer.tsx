@@ -1,5 +1,4 @@
 import Link from "next/link"
-import { MAX_FILE_SIZE, MB } from "@/lib/config"
 
 // Optional: set NEXT_PUBLIC_CONTACT_EMAIL to show a contact link (needed for abuse reports).
 const CONTACT = process.env.NEXT_PUBLIC_CONTACT_EMAIL
@@ -11,7 +10,7 @@ export function SiteFooter() {
         <p>
           <span className="font-semibold tracking-tight text-foreground">PlainText</span>
           <span className="mx-2 opacity-40">·</span>
-          Free, no sign-up. Files up to {MAX_FILE_SIZE / MB} MB, deleted automatically.
+          Free, no sign-up. Cloud shares expire automatically.
         </p>
         <nav aria-label="Legal" className="flex items-center gap-5">
           <Link href="/privacy" className="transition-colors hover:text-foreground">Privacy</Link>
