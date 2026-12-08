@@ -32,7 +32,11 @@ The PIN works for three minutes and pairs one receiver. The site exchanges short
 
 Nearby transfers support up to 1 GB per file and 2 GB total, with up to 10 files. Above the cloud limits of 100 MB per file or 500 MB total, the receiver needs a browser that supports writing to the origin private file system, an HTTPS or localhost address, and enough available storage. The transfer writes in bounded batches on the receiver, and the receiver saves the files from PlainText after it finishes.
 
-To enable the optional relay on Vercel, set the server-only TURN_KEY_ID and TURN_KEY_API_TOKEN for a Cloudflare Realtime TURN key, then redeploy. For a self-hosted coturn service, set NEARBY_TURN_URLS to its comma-separated TURN URLs and NEARBY_TURN_SECRET to its TURN REST shared secret. Provide a reachable TURN/TLS listener on TCP 443 for networks that block UDP. Only a paired, relay-enabled session can obtain one-hour credentials. The relay forwards encrypted packets. Operator bandwidth charges can apply.
+To enable the optional relay on Vercel, set the server-only TURN_KEY_ID and TURN_KEY_API_TOKEN for a Cloudflare Realtime TURN key, then redeploy. For a self-hosted coturn service, set NEARBY_TURN_URLS to its comma-separated TURN URLs and NEARBY_TURN_SECRET to its TURN REST shared secret. Provide a reachable TURN/TLS listener on TCP 443 for networks that block UDP. Each device in a paired, relay-enabled session can obtain one credential valid for up to an hour. The relay forwards encrypted packets.
+
+Before issuing credentials, PlainText reserves the declared file bytes for each device, plus 25% and 4 MiB for expected overhead. A shared R2 counter limits these reservations to 900 decimal GB per UTC calendar month, leaving 100 GB of headroom under Cloudflare’s 1,000 GB allowance. Set **NEARBY_RELAY_MONTHLY_GB** to a smaller number if other services use the allowance, or to 0 to stop new relay credentials. The counter blocks new relay credentials when a reservation would exceed the budget. Direct Nearby transfers are still available.
+
+This counter measures reservations from deployments using the same R2 bucket. Cloudflare meters actual relay egress, including retransmissions and any usage outside PlainText. Its invoice can differ from the application counter. Cloudflare’s account allowance also covers other Realtime products.
 
 Participants can set a device name before sending or receiving. The browser remembers the chosen name and adds a playful suffix to the name shown during discovery.
 

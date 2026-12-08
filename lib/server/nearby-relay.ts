@@ -11,10 +11,10 @@ export function hasNearbyRelay() {
   return Boolean((localRelayUrls().length && process.env.NEARBY_TURN_SECRET) || (process.env.TURN_KEY_ID && process.env.TURN_KEY_API_TOKEN))
 }
 
-export async function nearbyIceServers(): Promise<RTCIceServer[]> {
+export async function nearbyIceServers(ttl = 3600): Promise<RTCIceServer[]> {
   const urls = localRelayUrls()
   if (urls.length && process.env.NEARBY_TURN_SECRET) {
-    const username = Math.floor(Date.now() / 1000 + 3600) + ':' + randomBytes(12).toString('hex')
+    const username = Math.floor(Date.now() / 1000 + ttl) + ':' + randomBytes(12).toString('hex')
     const credential = createHmac('sha1', process.env.NEARBY_TURN_SECRET).update(username).digest('base64')
     return [stun, { urls, username, credential }]
   }
@@ -24,7 +24,7 @@ export async function nearbyIceServers(): Promise<RTCIceServer[]> {
       encodeURIComponent(process.env.TURN_KEY_ID!) + '/credentials/generate-ice-servers', {
       method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(4000),
       headers: { Authorization: 'Bearer ' + process.env.TURN_KEY_API_TOKEN, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ttl: 3600 }),
+      body: JSON.stringify({ ttl }),
     })
     if (response.ok) {
       const { iceServers } = await response.json()

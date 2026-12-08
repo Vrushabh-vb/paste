@@ -1,10 +1,13 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto'
-import { NEARBY_PIN_REGEX, NEARBY_PIN_TTL_MS, PREFIX_NEARBY } from '@/lib/config'
+import { MAX_FILES, NEARBY_FILE_LIMITS, NEARBY_PIN_REGEX, NEARBY_PIN_TTL_MS, PREFIX_NEARBY } from '@/lib/config'
+import { RELAY_BUDGET_PREFIX, relayMonth } from './nearby-relay-budget'
 import { hasNearbyRelay } from './nearby-relay'
 import { ShareError } from './shares'
 import { getStorage, type Storage } from './storage'
 
 export type NearbyStore = Pick<Storage, 'getVersioned' | 'put'>
+type FileSelection = { bytes: number; count: number }
+
 type Session = {
   expiresAt: number
   target?: string
@@ -17,6 +20,8 @@ type Session = {
   senderIce?: string[]
   receiverIce?: string[]
   relay?: boolean
+  relayFiles?: FileSelection
+  relayClaims?: Partial<Record<"sender" | "receiver", true>>
   failure?: string
   closed?: boolean
 }
@@ -32,6 +37,7 @@ const writeOptions = { contentType: 'application/json' }
 // The last digit encodes the time slot parity. A PIN can only address one of
 // the two slots that can still contain live sessions, even at a slot boundary.
 export function isOldNearbyKey(key: string, now: number) {
+  if (key.startsWith(RELAY_BUDGET_PREFIX)) return key.slice(RELAY_BUDGET_PREFIX.length) < relayMonth(now)
   return Number(key.split('/')[1]) < slotAt(now) - 1
 }
 
@@ -60,11 +66,15 @@ export function getNearbyStorage(): NearbyStore {
   }
 }
 
-export async function startNearby(store: NearbyStore, now = Date.now(), trickle = false, target?: string, allowRelay = false) {
+export async function startNearby(store: NearbyStore, now = Date.now(), trickle = false, target?: string, allowRelay = false, files?: FileSelection) {
   const slot = slotAt(now)
   const token = newToken()
   const relay = allowRelay && trickle && hasNearbyRelay() || undefined
-  const session: Session = { relay, expiresAt: now + NEARBY_PIN_TTL_MS, sender: hash(token), trickle, target }
+  if (relay && files && (!Number.isSafeInteger(files.bytes) || files.bytes < 1 || files.bytes > NEARBY_FILE_LIMITS.total ||
+    !Number.isInteger(files.count) || files.count < 1 || files.count > MAX_FILES)) {
+    throw new ShareError('Invalid nearby file selection.', 400)
+  }
+  const session: Session = { relay, relayFiles: relay ? files : undefined, expiresAt: now + NEARBY_PIN_TTL_MS, sender: hash(token), trickle, target }
   for (let attempt = 0; attempt < 12; attempt++) {
     const pin = String(randomInt(5000) * 2 + slot % 2).padStart(4, '0')
     const written = await store.put(keyFor(slot, pin), JSON.stringify(session), { ...writeOptions, ifNoneMatch: true })
@@ -110,7 +120,7 @@ export async function joinNearby(store: NearbyStore, pin: string, trickle = fals
     session.receiver = hash(token)
     session.comparison ??= comparison
     session.trickle = Boolean(session.trickle && trickle)
-    return { pin, token, relay: session.trickle && session.relay || undefined, comparison: session.comparison, trickle: session.trickle, expiresInMs: Math.max(0, session.expiresAt - Date.now()) }
+    return { pin, token, relay: session.trickle && session.relay || undefined, comparison: session.comparison, trickle: session.trickle, expected: session.relayFiles, expiresInMs: Math.max(0, session.expiresAt - Date.now()) }
   })
 }
 
@@ -184,18 +194,26 @@ export async function writeNearby(store: NearbyStore, pin: string, authorization
 
 export async function authorizeNearbyRelay(store: NearbyStore, pin: string, authorization: string | null) {
   const digest = credentialDigest(authorization)
-  const { session } = await readSession(store, pin)
-  getRole(session, digest)
-  if (session.closed || !session.relay || !session.trickle || !session.receiver) {
-    throw new ShareError('Relay access is unavailable for this session.', 403)
-  }
+  return updateSession(store, pin, session => {
+    const role = getRole(session, digest)
+    if (session.closed || !session.relay || !session.trickle || !session.receiver) {
+      throw new ShareError('Relay access is unavailable for this session.', 403)
+    }
+    session.relayClaims ??= {}
+    if (session.relayClaims[role]) {
+      throw new ShareError('This device already requested relay access. Use a fresh PIN to try again.', 409)
+    }
+    session.relayClaims[role] = true
+    // Older clients did not send file sizes when creating a PIN.
+    return session.relayFiles?.bytes ?? NEARBY_FILE_LIMITS.total
+  })
 }
 
 export async function closeNearby(store: NearbyStore, pin: string, authorization: string | null, failure?: string | null) {
   const digest = credentialDigest(authorization)
   await updateSession(store, pin, session => {
     getRole(session, digest)
-    if (!session.closed && ['direct', 'relay', 'relay-unavailable'].includes(failure ?? '')) session.failure = failure!
+    if (!session.closed && ['direct', 'relay', 'relay-unavailable', 'relay-budget'].includes(failure ?? '')) session.failure = failure!
     session.closed = true
     delete session.offer
     delete session.answer

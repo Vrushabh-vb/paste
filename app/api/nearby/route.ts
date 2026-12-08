@@ -11,7 +11,10 @@ export async function POST(req: Request) {
     const limit = await limited(req, 'nearbyCreate')
     if (limit) return limit
     const options = new URL(req.url).searchParams
-    return json(await startNearby(getNearbyStorage(), Date.now(), options.has('trickle'), undefined, options.has('relay')), { status: 201 })
+    const files = options.has('bytes') || options.has('count')
+      ? { bytes: Number(options.get('bytes')), count: Number(options.get('count')) }
+      : undefined
+    return json(await startNearby(getNearbyStorage(), Date.now(), options.has('trickle'), undefined, options.has('relay'), files), { status: 201 })
   } catch (err) {
     return handleError(err, 'nearby:create')
   }

@@ -1,4 +1,5 @@
-import { handleError, json, limited, readJson } from '@/lib/server/http'
+import { handleError, json, jsonError, limited, readJson } from '@/lib/server/http'
+import { relayCredentialTtl, reserveNearbyRelay } from '@/lib/server/nearby-relay-budget'
 import { nearbyIceServers } from '@/lib/server/nearby-relay'
 import { authorizeNearbyRelay, closeNearby, getNearbyStorage, joinNearby, readNearby, writeNearby } from '@/lib/server/nearby'
 
@@ -20,8 +21,15 @@ export async function GET(req: Request, { params }: Context) {
     const limit = await limited(req, ice ? 'nearbyRelay' : 'nearbySignal')
     if (limit) return limit
     if (ice) {
-      await authorizeNearbyRelay(getNearbyStorage(), (await params).pin, req.headers.get('authorization'))
-      return json(await nearbyIceServers())
+      const store = getNearbyStorage()
+      const fileBytes = await authorizeNearbyRelay(store, (await params).pin, req.headers.get('authorization'))
+      const now = Date.now()
+      const ttlAtStart = relayCredentialTtl(now)
+      if (ttlAtStart < 60) return jsonError('The relay budget is resetting. Try again in a minute.', 503)
+      await reserveNearbyRelay(store, fileBytes, now)
+      const ttl = ttlAtStart - Math.ceil((Date.now() - now) / 1000)
+      if (ttl < 60) return jsonError('The relay budget is resetting. Try again in a minute.', 503)
+      return json(await nearbyIceServers(ttl))
     }
     return json(await readNearby(getNearbyStorage(), (await params).pin, req.headers.get('authorization')))
   } catch (err) {

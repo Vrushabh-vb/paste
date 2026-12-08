@@ -96,7 +96,7 @@ export async function inviteDevice(store: NearbyStore, network: string, id: unkn
   }
   const from = nickname ? friendlyName(nickname, randomBytes(12)) : undefined
   const target = available((await readRoom(store, network, slot)).devices)
-  const session = await startNearby(store, Date.now(), true, target.owner, relay)
+  const session = await startNearby(store, Date.now(), true, target.owner, relay, { bytes, count })
   try {
     await changeRoom(store, network, slot, devices => {
       available(devices).invite = { pin: session.pin, count, bytes, from, relay: session.relay }

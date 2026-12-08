@@ -248,8 +248,10 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
         : `Upload ${files.length} ${files.length === 1 ? "file" : "files"}`
   const label = busy ? (sendLocally ? "Getting a PIN…" : "Creating share…") : idleLabel
 
+  const nearbyFiles = { count: files.length, bytes: files.reduce((total, file) => total + file.size, 0) }
+
   if (choosingDevice) {
-    return <DevicePicker count={files.length} bytes={files.reduce((total, file) => total + file.size, 0)}
+    return <DevicePicker count={nearbyFiles.count} bytes={nearbyFiles.bytes}
       onSession={session => { setChoosingDevice(false); setNearbySession(session) }}
       onBack={() => setChoosingDevice(false)} />
   }
@@ -259,7 +261,7 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
       <NearbySender
         key={nearbySession.token}
         onRetry={async relay => {
-          const fresh = await startNearbySession(relay)
+          const fresh = await startNearbySession(relay, nearbyFiles)
           void endNearbySession(nearbySession)
           setNearbySession(fresh)
         }}

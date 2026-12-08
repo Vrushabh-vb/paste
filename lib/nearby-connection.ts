@@ -1,3 +1,4 @@
+import { RELAY_BUDGET_EXHAUSTED } from './config'
 import { request } from './client-api'
 
 export type NearbySession = { pin: string; token: string; relay?: boolean; expiresInMs: number; expected?: { count: number; bytes: number }; deviceName?: string; trickle?: boolean }
@@ -8,6 +9,7 @@ const endpoint = '/api/nearby'
 const failures = {
   direct: 'The devices could not open a direct connection. Use private Wi-Fi or a hotspot, or enable an internet relay when available.',
   relay: 'Neither the direct connection nor the encrypted relay could connect. Check that both browsers can reach the network.',
+  'relay-budget': RELAY_BUDGET_EXHAUSTED,
   'relay-unavailable': 'A direct connection failed and the relay service could not supply a route. Try a hotspot or contact the site owner.',
 }
 export class NearbyConnectionError extends Error {
@@ -25,8 +27,16 @@ export function relayAvailability(signal: AbortSignal) {
   return request<{ relayAvailable: boolean }>(endpoint, { signal: timedSignal(signal) })
 }
 
-export function startNearbySession(relay = false) {
-  return request<NearbySession>(endpoint + (relay ? '?trickle&relay' : '?trickle'), { method: 'POST', signal: timedSignal() })
+export function startNearbySession(relay = false, files?: { count: number; bytes: number }) {
+  const options = new URLSearchParams({ trickle: '' })
+  if (relay) {
+    options.set('relay', '')
+    if (files) {
+      options.set('count', String(files.count))
+      options.set('bytes', String(files.bytes))
+    }
+  }
+  return request<NearbySession>(endpoint + '?' + options, { method: 'POST', signal: timedSignal() })
 }
 
 export function joinNearbySession(pin: string) {
@@ -159,16 +169,22 @@ export async function withNearbyChannel<T>(
   const setup = new AbortController()
   const setupSignal = AbortSignal.any([signal, setup.signal])
   let iceServers: RTCIceServer[] = session.trickle ? [{ urls: 'stun:stun.cloudflare.com:3478' }] : []
+  let relayBudgetExhausted = false
   if (session.trickle && session.relay) {
     try {
       iceServers = await request<RTCIceServer[]>(endpoint + '/' + session.pin + '?ice', {
         headers: { Authorization: 'Bearer ' + session.token }, cache: 'no-store', signal: timedSignal(signal),
       })
-    } catch { signal.throwIfAborted() }
+    } catch (error) {
+      signal.throwIfAborted()
+      relayBudgetExhausted = error instanceof Error && error.message === RELAY_BUDGET_EXHAUSTED
+    }
   }
   signal.throwIfAborted()
   const hasRelay = iceServers.some(server => [server.urls].flat().some(url => /^turns?:/.test(url)))
-  const unreachable = new NearbyConnectionError(hasRelay ? 'relay' : session.relay ? 'relay-unavailable' : 'direct')
+  const unreachable = new NearbyConnectionError(
+    relayBudgetExhausted ? 'relay-budget' : hasRelay ? 'relay' : session.relay ? 'relay-unavailable' : 'direct',
+  )
   const peer = new RTCPeerConnection({ iceServers })
   const close = () => { signal.removeEventListener('abort', close); peer.close() }
   signal.addEventListener('abort', close, { once: true })

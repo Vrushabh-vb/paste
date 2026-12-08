@@ -59,6 +59,7 @@ export const PREFIX_SHARE = 's/'     // s/{id}.json    share manifest
 export const PREFIX_FILE = 'f/'      // f/{uploadId}/… uploaded file bytes
 export const PREFIX_CODE = 'c/'      // c/{code}       code → id
 export const PREFIX_NEARBY = 'nearby/'
+export const RELAY_BUDGET_EXHAUSTED = 'The monthly relay budget is used up. Direct Nearby transfers are still available.'
 // Pre-v2 layout. Only read by the cleanup job so old data is finally removed.
 export const LEGACY_PREFIXES = ['pastes/', 'codes/']
 

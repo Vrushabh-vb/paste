@@ -80,7 +80,7 @@ export function DevicePicker({ count, bytes, onSession, onBack }: {
     try {
       const session = device
         ? await act<NearbySession>("invite", { id: device.id, count, bytes, relay, name: nickname.name.trim() || "My device" })
-        : await startNearbySession(relay)
+        : await startNearbySession(relay, { count, bytes })
       onSession(session)
     } catch (err) { setError(message(err)); setPending(false) }
   }

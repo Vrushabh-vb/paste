@@ -1,11 +1,18 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createHmac } from 'node:crypto'
+import { GET as getNearby } from '@/app/api/nearby/[pin]/route'
+import { RELAY_BUDGET_PREFIX, relayCredentialTtl, reserveNearbyRelay } from '@/lib/server/nearby-relay-budget'
+import { setStorageForTests } from '@/lib/server/storage'
 import { MemoryStorage } from './helpers/memory-storage'
-import { authorizeNearbyRelay, closeNearby, joinNearby, readNearby, startNearby, writeNearby } from '@/lib/server/nearby'
+import { authorizeNearbyRelay, closeNearby, isOldNearbyKey, joinNearby, readNearby, startNearby, writeNearby } from '@/lib/server/nearby'
 import { advertise, deviceInbox, inviteDevice } from '@/lib/server/nearby-devices'
 import { nearbyIceServers } from '@/lib/server/nearby-relay'
 
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+  setStorageForTests(null)
+})
 const sdp = 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'
 const candidate = 'candidate:2 1 udp 40 192.0.2.1 4100 typ relay'
 
@@ -56,4 +63,61 @@ it('appends playful aliases to chosen names and shows the sender identity before
   expect(await deviceInbox(store, 'home', receiver.id, 'Bearer ' + receiver.token, 'poll')).toMatchObject({
     invite: { count: 2, bytes: 40, from: expect.stringMatching(/^Dev · /) },
   })
+})
+
+
+it('admits concurrent peers only when the shared monthly ledger has room', async () => {
+  vi.stubEnv('NEARBY_RELAY_MONTHLY_GB', '0.01')
+  const store = new MemoryStorage()
+  const month = Date.UTC(2026, 11, 1)
+  const next = Date.UTC(2027, 0, 1)
+  const reserve = () => reserveNearbyRelay(store, 1_000_000, month)
+  const results = await Promise.allSettled([reserve(), reserve(), reserve()])
+  expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+  expect(results.filter(result => result.status === 'rejected').map(result => result.reason.status)).toEqual([429, 429])
+  const key = RELAY_BUDGET_PREFIX + '2026-12'
+  expect(Number(await store.get(key))).toBeLessThan(10_000_000)
+  expect(isOldNearbyKey(key, next - 1)).toBe(false)
+  expect(isOldNearbyKey(key, next)).toBe(true)
+  expect(relayCredentialTtl(next - 90_000)).toBe(80)
+  await expect(reserveNearbyRelay(store, 1_000_000, next)).resolves.toBeUndefined()
+})
+
+it('checks the budget and limits credential issuance to once per participant', async () => {
+  vi.stubEnv('NEARBY_RELAY_MONTHLY_GB', '0.01')
+  vi.stubEnv('NEARBY_TURN_SECRET', '')
+  vi.stubEnv('TURN_KEY_ID', 'test-key')
+  vi.stubEnv('TURN_KEY_API_TOKEN', 'test-secret')
+  vi.stubEnv('UPSTASH_REDIS_REST_URL', '')
+  const createCredentials = vi.fn().mockResolvedValue(Response.json({ iceServers: [{
+    urls: 'turns:turn.cloudflare.com:443?transport=tcp', username: 'ephemeral', credential: 'test',
+  }] }))
+  vi.stubGlobal('fetch', createCredentials)
+  const store = new MemoryStorage()
+  setStorageForTests(store)
+  const sender = await startNearby(store, Date.now(), true, undefined, true, { count: 1, bytes: 1_000_000 })
+  const receiver = await joinNearby(store, sender.pin, true)
+  expect(receiver.expected).toEqual({ count: 1, bytes: 1_000_000 })
+  const getIce = (token: string) => getNearby(new Request('https://example.test/api/nearby/' + sender.pin + '?ice', {
+    headers: { Authorization: 'Bearer ' + token },
+  }), { params: Promise.resolve({ pin: sender.pin }) })
+  const repeated = await Promise.all([getIce(sender.token), getIce(sender.token)])
+  expect(repeated.map(response => response.status).sort()).toEqual([200, 409])
+  expect((await getIce(receiver.token)).status).toBe(429)
+  expect(createCredentials).toHaveBeenCalledOnce()
+  const direct = await startNearby(store, Date.now(), true)
+  await expect(joinNearby(store, direct.pin, true)).resolves.toMatchObject({ pin: direct.pin })
+})
+
+it('fails closed when storage cannot reserve capacity and bounds configured limits', async () => {
+  vi.stubEnv('NEARBY_RELAY_MONTHLY_GB', '1000')
+  const store = new MemoryStorage()
+  const now = Date.UTC(2026, 11, 1)
+  const key = RELAY_BUDGET_PREFIX + '2026-12'
+  await store.put(key, '899999000000')
+  await expect(reserveNearbyRelay(store, 1, now)).rejects.toMatchObject({ status: 429 })
+  await store.put(key, '0')
+  vi.spyOn(store, 'put').mockRejectedValueOnce(new Error('storage unavailable'))
+  await expect(reserveNearbyRelay(store, 1, now)).rejects.toThrow('storage unavailable')
+  expect(await store.get(key)).toBe('0')
 })
