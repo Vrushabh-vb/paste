@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Check, Download, Loader2, Radio } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -73,27 +73,12 @@ export function NearbySender({
   const failed = state === "failed" || expired
   const count = files.length === 1 ? "1 file" : `${files.length} files`
 
-  useEffect(() => {
-    const pending = new AbortController()
-    controller.current = pending
-    heading.current?.focus()
-    waitForNearbySignal(session, "comparison", pending.signal)
-      .then(value => { if (!pending.signal.aborted) setPair(value) })
-      .catch(err => {
-        if (!pending.signal.aborted) {
-          setError(getError(err))
-          setState("failed")
-        }
-      })
-    return () => pending.abort()
-  }, [session])
-
-  const approve = async () => {
+  const approve = useCallback(async (trickle?: boolean) => {
     const signal = controller.current?.signal
     if (!signal || signal.aborted) return
     setState("connecting")
     try {
-      await sendNearbyFiles({ ...session, trickle: pair?.trickle }, files.map(file => file.rawFile), signal, percent => {
+      await sendNearbyFiles({ ...session, trickle }, files.map(file => file.rawFile), signal, percent => {
         setState("sending")
         setProgress(percent)
       })
@@ -105,7 +90,26 @@ export function NearbySender({
     } finally {
       if (!signal.aborted) void endNearbySession(session)
     }
-  }
+  }, [session, files])
+
+  useEffect(() => {
+    const pending = new AbortController()
+    controller.current = pending
+    heading.current?.focus()
+    waitForNearbySignal(session, "comparison", pending.signal)
+      .then(value => {
+        if (pending.signal.aborted) return
+        if (session.deviceName) void approve(value.trickle)
+        else setPair(value)
+      })
+      .catch(err => {
+        if (!pending.signal.aborted) {
+          setError(getError(err))
+          setState("failed")
+        }
+      })
+    return () => pending.abort()
+  }, [session, approve])
 
   const leave = (next: () => void) => {
     controller.current?.abort()
@@ -123,7 +127,10 @@ export function NearbySender({
           {state === "done" ? "Files sent" : "Send nearby"}
         </h2>
       </div>
-      {state === "waiting" && !expired && (
+      {state === "waiting" && session.deviceName && !expired && (
+        <p role="status" className="text-sm">Waiting for <strong>{session.deviceName}</strong> to accept {count}.</p>
+      )}
+      {state === "waiting" && !session.deviceName && !expired && (
         <>
           <p className="text-sm text-muted-foreground">Open PlainText on the other device and enter this PIN in the receive box.</p>
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-secondary/60 px-4 py-3">
@@ -133,7 +140,7 @@ export function NearbySender({
           {comparison ? (
             <div className="space-y-3" role="status">
               <p className="text-sm">A device is ready. Confirm it shows <strong className="font-mono">{comparison}</strong> before you send.</p>
-              <Button onClick={() => void approve()}>Send {count}</Button>
+              <Button onClick={() => void approve(pair?.trickle)}>Send {count}</Button>
             </div>
           ) : (
             <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -155,7 +162,7 @@ export function NearbySender({
         </div>
       )}
       {state === "done" && <p role="status" className="text-sm text-muted-foreground">The receiver got {count}.</p>}
-      {failed && <p role="alert" className="text-sm text-destructive">{expired ? "The PIN expired. Get a new one to try again." : error}</p>}
+      {failed && <p role="alert" className="text-sm text-destructive">{expired ? (session.deviceName ? "The invitation expired. Try again or use a PIN." : "The PIN expired. Get a new one to try again.") : error}</p>}
       <div className="flex flex-wrap gap-2">
         {failed && <Button disabled={retrying} onClick={async () => {
           setRetrying(true)
@@ -241,7 +248,7 @@ export function NearbyReceiver({
       </h2>
       {state === "waiting" && (
         <p role="status" className="text-sm text-muted-foreground">
-          Waiting for the sender. Ask them to confirm <strong className="font-mono text-foreground">{session.comparison}</strong> on their screen.
+          {session.deviceName ? "Accepted. Waiting for the sender to connect…" : <>Waiting for the sender. Ask them to confirm <strong className="font-mono text-foreground">{session.comparison}</strong> on their screen.</>}
         </p>
       )}
       {state === "connecting" && <p role="status" className="text-sm text-muted-foreground">Finding a direct route between your devices…</p>}

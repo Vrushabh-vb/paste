@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation"
 import { ArrowDownToLine, ArrowRight, Code2, FileText, Files, Loader2, Paperclip } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { ReadyToReceive } from "@/components/home/nearby-discovery"
 import { NearbyReceiver } from "@/components/home/nearby-transfer"
 import { CODE_LENGTH, CODE_REGEX, ID_REGEX, NEARBY_PIN_REGEX } from "@/lib/config"
 import { formatCode, formatCountdown } from "@/lib/format"
@@ -121,6 +122,7 @@ export function ReceiveCard({ className, refreshKey }: { className?: string; ref
         <h2 id="receive-title" className="text-[16px] font-semibold">Receive</h2>
       </div>
 
+      <ReadyToReceive onAccept={setNearbySession} />
       <form
         onSubmit={e => {
           e.preventDefault()

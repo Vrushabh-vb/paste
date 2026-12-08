@@ -1,6 +1,6 @@
 import { request } from './client-api'
 
-export type NearbySession = { pin: string; token: string; expiresInMs: number; trickle?: boolean }
+export type NearbySession = { pin: string; token: string; expiresInMs: number; expected?: { count: number; bytes: number }; deviceName?: string; trickle?: boolean }
 export type JoinedNearbySession = NearbySession & { comparison: string }
 type Signals = { comparison?: string; offer?: string; answer?: string; closed?: boolean; trickle?: boolean; candidates?: string[] }
 

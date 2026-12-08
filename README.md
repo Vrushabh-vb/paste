@@ -24,7 +24,9 @@ cron   Vercel Cron, daily ──▶ /api/cron/cleanup ──▶ deletes expired 
 
 ### Send nearby
 
-Connect both devices to the same Wi-Fi and open PlainText on both. On the sender, add files, turn on **Send nearby**, and select **Get nearby PIN**. On the receiver, enter the four-digit PIN in **Receive** and press Enter. The sender checks the confirmation number and approves the transfer.
+For tap-to-send, open PlainText on both devices. Tap **Ready to receive** on the receiver. On the sender, add files, enable **Nearby**, choose the receiver’s temporary device name, and wait for them to accept the file count and total size. Visibility lasts three minutes and can be stopped at any time. On Vercel, discovery groups devices by their public IPv4 address or IPv6 /64 prefix. A shared public address can include other users. VPNs or different network exits can hide a device.
+
+For PIN pairing, connect both devices to the same Wi-Fi and open PlainText on both. On the sender, add files, turn on **Send nearby**, and select **Choose nearby device** then **Use a PIN instead**. On the receiver, enter the four-digit PIN in **Receive** and press Enter. The sender checks the confirmation number and approves the transfer.
 
 The PIN works for three minutes and pairs one receiver. The site exchanges short-lived connection details through the existing private R2 bucket. A WebRTC data channel carries the files directly between the browsers. Keep both pages open until the receiver gets the files. Both browsers exchange ICE candidates as they become available. Cloudflare STUN helps discover additional direct routes and sees the requesting IP address. Nearby uses no TURN relay or cloud file storage. Pairing needs internet access. On guest Wi-Fi or a VPN that isolates devices, use a private Wi-Fi or phone hotspot and select **Get a new PIN**. Your selected files stay in place.
 

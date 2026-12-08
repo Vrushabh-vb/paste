@@ -15,7 +15,7 @@ export function nearbyFileName(name: string) {
   return Array.from(name.replace(/[\u0000-\u001f\u007f/\\]/g, '_').trim()).slice(0, MAX_FILENAME_LENGTH).join('') || 'file'
 }
 
-export function readNearbyManifest(message: string, limits: FileLimits): NearbyFile[] {
+export function readNearbyManifest(message: string, limits: FileLimits, expected?: { count: number; bytes: number }): NearbyFile[] {
   const entries: unknown = JSON.parse(message)
   if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_FILES) throw new Error('Invalid nearby file list.')
   let total = 0
@@ -28,6 +28,9 @@ export function readNearbyManifest(message: string, limits: FileLimits): NearbyF
     files.push({ name: nearbyFileName(file.name), size: file.size })
   }
   if (total > limits.total) throw new Error('The nearby files exceed the transfer limit.')
+  if (expected && (files.length !== expected.count || total !== expected.bytes)) {
+    throw new Error("The file count or size changed after you accepted the transfer.")
+  }
   return files
 }
 

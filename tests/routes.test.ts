@@ -280,7 +280,8 @@ describe('share lifecycle over HTTP', () => {
       ['pic.png', 'image', `/api/file/${made.id}/0`],
       ['bundle.zip', null, `/api/file/${made.id}/1`],
     ])
-    expect(JSON.stringify(pub)).not.toContain('f/')
+    expect(JSON.stringify(pub)).not.toContain(`f/${up.uploadId}/`)
+    for (const file of pub.files) expect(file).not.toHaveProperty('key')
   })
 })
 

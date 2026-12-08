@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { ExpiryPicker } from "@/components/home/expiry-picker"
 import { FileDropzone } from "@/components/home/file-dropzone"
+import { DevicePicker } from "@/components/home/nearby-discovery"
 import { NearbySender } from "@/components/home/nearby-transfer"
 import { UploadActivity, UploadFailure } from "@/components/home/upload-activity"
 import { createFileShare, createTextShare, type CreatedShare, type UploadProgress } from "@/lib/client-api"
@@ -74,13 +75,14 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
   const [uploadError, setUploadError] = useState<{ message: string; blocked: boolean } | null>(null)
   const [dragging, setDragging] = useState(false)
   const [nearby, setNearby] = useState(false)
+  const [choosingDevice, setChoosingDevice] = useState(false)
   const [nearbySession, setNearbySession] = useState<NearbySession | null>(null)
   const uploadController = useRef<AbortController | null>(null)
 
   const filesRef = useRef(files)
   filesRef.current = files
   const busyRef = useRef(busy)
-  busyRef.current = busy || !!nearbySession
+  busyRef.current = busy || choosingDevice || !!nearbySession
 
   useEffect(() => () => uploadController.current?.abort(), [])
 
@@ -191,7 +193,7 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
     try {
       if (sendLocally) {
         if (!supportsNearby()) throw new Error("This browser does not support nearby sharing. Try a current browser or use cloud upload.")
-        setNearbySession(await startNearbySession())
+        setChoosingDevice(true)
         return
       }
       const ttl = EXPIRATION_OPTIONS[expiration] ?? DEFAULT_TTL_SECONDS
@@ -240,11 +242,17 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
     mode === "text"
       ? "Create share"
       : sendLocally
-        ? "Get nearby PIN"
+        ? "Choose nearby device"
       : files.length === 0
         ? "Upload files"
         : `Upload ${files.length} ${files.length === 1 ? "file" : "files"}`
   const label = busy ? (sendLocally ? "Getting a PIN…" : "Creating share…") : idleLabel
+
+  if (choosingDevice) {
+    return <DevicePicker count={files.length} bytes={files.reduce((total, file) => total + file.size, 0)}
+      onSession={session => { setChoosingDevice(false); setNearbySession(session) }}
+      onBack={() => setChoosingDevice(false)} />
+  }
 
   if (nearbySession) {
     return (
@@ -398,7 +406,7 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
 
               <div className="flex flex-wrap items-center justify-between gap-3">
                 {sendLocally ? (
-                  <span className="text-sm text-muted-foreground">Pair with a 4-digit PIN</span>
+                  <span className="text-sm text-muted-foreground">Send directly to a nearby device</span>
                 ) : (
                   <ExpiryPicker value={expiration} onChange={setExpiration} filesOnly={mode === "files"} disabled={busy} />
                 )}

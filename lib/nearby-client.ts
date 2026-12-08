@@ -105,7 +105,7 @@ export async function sendNearbyFiles(
   })
 }
 
-function collectFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: (pct: number) => void): Promise<ReceivedFiles> {
+function collectFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: (pct: number) => void, expected: NearbySession['expected']): Promise<ReceivedFiles> {
   channel.binaryType = 'arraybuffer'
   return new Promise((resolve, reject) => {
     let manifest: NearbyFile[] | null = null
@@ -136,7 +136,7 @@ function collectFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: 
       lastMessage = performance.now()
       try {
         if (!manifest && typeof data === 'string' && data.length <= 16_384) {
-          manifest = readNearbyManifest(data, CLOUD_FILE_LIMITS)
+          manifest = readNearbyManifest(data, CLOUD_FILE_LIMITS, expected)
           total = manifest.reduce((sum, file) => sum + file.size, 0)
           onProgress(0)
           return
@@ -174,7 +174,7 @@ function collectFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: 
   })
 }
 
-function collectDiskFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: (pct: number) => void): Promise<ReceivedFiles> {
+function collectDiskFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: (pct: number) => void, expected: NearbySession['expected']): Promise<ReceivedFiles> {
   channel.binaryType = 'arraybuffer'
   return new Promise((resolve, reject) => {
     let manifest: NearbyFile[] | undefined
@@ -224,7 +224,7 @@ function collectDiskFiles(channel: RTCDataChannel, signal: AbortSignal, onProgre
 
     async function processControl(message: string) {
       if (!manifest && message.length <= 16_384) {
-        manifest = readNearbyManifest(message, NEARBY_FILE_LIMITS)
+        manifest = readNearbyManifest(message, NEARBY_FILE_LIMITS, expected)
         total = manifest.reduce((sum, file) => sum + file.size, 0)
         storage = await createNearbyStorage(total)
         if (finished) return
@@ -301,6 +301,6 @@ export async function receiveNearbyFiles(
   onConnecting()
   return withNearbyChannel(session, { offer: offer.offer }, signal, channel =>
     channel.label === DISK_CHANNEL
-      ? collectDiskFiles(channel, signal, onProgress)
-      : collectFiles(channel, signal, onProgress))
+      ? collectDiskFiles(channel, signal, onProgress, session.expected)
+      : collectFiles(channel, signal, onProgress, session.expected))
 }

@@ -3,9 +3,10 @@ import { NEARBY_PIN_REGEX, NEARBY_PIN_TTL_MS, PREFIX_NEARBY } from '@/lib/config
 import { ShareError } from './shares'
 import { getStorage, type Storage } from './storage'
 
-type NearbyStore = Pick<Storage, 'getVersioned' | 'put'>
+export type NearbyStore = Pick<Storage, 'getVersioned' | 'put'>
 type Session = {
   expiresAt: number
+  target?: string
   sender: string
   receiver?: string
   comparison?: string
@@ -56,10 +57,10 @@ export function getNearbyStorage(): NearbyStore {
   }
 }
 
-export async function startNearby(store: NearbyStore, now = Date.now(), trickle = false) {
+export async function startNearby(store: NearbyStore, now = Date.now(), trickle = false, target?: string) {
   const slot = slotAt(now)
   const token = newToken()
-  const session: Session = { expiresAt: now + NEARBY_PIN_TTL_MS, sender: hash(token), trickle }
+  const session: Session = { expiresAt: now + NEARBY_PIN_TTL_MS, sender: hash(token), trickle, target }
   for (let attempt = 0; attempt < 12; attempt++) {
     const pin = String(randomInt(5000) * 2 + slot % 2).padStart(4, '0')
     const written = await store.put(keyFor(slot, pin), JSON.stringify(session), { ...writeOptions, ifNoneMatch: true })
@@ -94,16 +95,18 @@ async function updateSession<T>(
   throw new ShareError('The nearby connection changed. Please try again.', 409)
 }
 
-export async function joinNearby(store: NearbyStore, pin: string, trickle = false) {
-  const token = newToken()
+export async function joinNearby(store: NearbyStore, pin: string, trickle = false, targetToken?: string) {
+  const token = targetToken ?? newToken()
   const comparison = String(randomInt(100, 1000))
   return updateSession(store, pin, session => {
     if (session.closed) throw pinMissing()
-    if (session.receiver) throw new ShareError('Another device has already entered this PIN.', 409)
+    if (session.target && (!targetToken || session.target !== hash(targetToken))) throw pinMissing()
+    if (targetToken && !session.target) throw pinMissing()
+    if (session.receiver && !(targetToken && session.receiver === hash(targetToken))) throw new ShareError('Another device has already entered this PIN.', 409)
     session.receiver = hash(token)
-    session.comparison = comparison
+    session.comparison ??= comparison
     session.trickle = Boolean(session.trickle && trickle)
-    return { pin, token, comparison, trickle: session.trickle, expiresInMs: Math.max(0, session.expiresAt - Date.now()) }
+    return { pin, token, comparison: session.comparison, trickle: session.trickle, expiresInMs: Math.max(0, session.expiresAt - Date.now()) }
   })
 }
 
@@ -180,5 +183,18 @@ export async function closeNearby(store: NearbyStore, pin: string, authorization
     delete session.answer
     delete session.senderIce
     delete session.receiverIce
+  })
+}
+
+export async function checkNearbyInvite(store: NearbyStore, pin: string, token: string) {
+  const { session } = await readSession(store, pin)
+  if (session.target !== hash(token)) throw pinMissing()
+  if (session.closed) throw new ShareError('The sender cancelled this transfer. Tap Ready to receive to try again.', 404)
+}
+
+export async function declineNearby(store: NearbyStore, pin: string, token: string) {
+  await updateSession(store, pin, session => {
+    if (session.target !== hash(token)) throw pinMissing()
+    if (!session.receiver) session.closed = true
   })
 }

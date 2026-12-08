@@ -23,7 +23,7 @@ export default function HomePage() {
               Send &amp; receive
             </h1>
             <p className="mt-2 max-w-lg text-pretty text-sm leading-relaxed text-muted-foreground sm:mt-3 sm:text-base">
-              Share files or text across devices. Use a nearby PIN on the same network, or a share code from anywhere.
+              Send files directly to a nearby device, or share files and text anywhere with a code.
             </p>
           </section>
 
