@@ -7,7 +7,7 @@ export async function POST(req: Request, { params }: Context) {
   try {
     const limit = await limited(req, 'nearbyJoin')
     if (limit) return limit
-    return json(await joinNearby(getNearbyStorage(), (await params).pin))
+    return json(await joinNearby(getNearbyStorage(), (await params).pin, new URL(req.url).searchParams.has('trickle')))
   } catch (err) {
     return handleError(err, 'nearby:join')
   }
@@ -28,7 +28,7 @@ export async function PUT(req: Request, { params }: Context) {
     const limit = await limited(req, 'nearbySignal')
     if (limit) return limit
     const body = await readJson(req)
-    await writeNearby(getNearbyStorage(), (await params).pin, req.headers.get('authorization'), body?.sdp)
+    await writeNearby(getNearbyStorage(), (await params).pin, req.headers.get('authorization'), body?.sdp, body?.candidates)
     return json({ ok: true })
   } catch (err) {
     return handleError(err, 'nearby:write')

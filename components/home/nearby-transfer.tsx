@@ -47,22 +47,25 @@ function TransferProgress({ percent, action }: { percent: number; action: string
 
 function getError(error: unknown) {
   if (error instanceof Error && error.name !== "TimeoutError") return error.message
-  return "The nearby connection timed out. Try again with both devices on the same Wi-Fi."
+  return "The pairing service took too long to respond. Check your internet connection and try again."
 }
 
 export function NearbySender({
-  files, session, onBack, onCloud, onDone,
+  files, session, onBack, onRetry, onCloud, onDone,
 }: {
   files: StagedFile[]
   session: NearbySession
   onBack: () => void
+  onRetry: () => Promise<void>
   onCloud?: () => void
   onDone: () => void
 }) {
   const [state, setState] = useState<"waiting" | "connecting" | "sending" | "done" | "failed">("waiting")
-  const [comparison, setComparison] = useState("")
+  const [pair, setPair] = useState<{ comparison: string; trickle?: boolean } | null>(null)
+  const comparison = pair?.comparison
   const [progress, setProgress] = useState(0)
   const [error, setError] = useState("")
+  const [retrying, setRetrying] = useState(false)
   const controller = useRef<AbortController | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const timeLeft = useNearbyCountdown(session.expiresInMs)
@@ -75,7 +78,7 @@ export function NearbySender({
     controller.current = pending
     heading.current?.focus()
     waitForNearbySignal(session, "comparison", pending.signal)
-      .then(value => { if (!pending.signal.aborted) setComparison(value) })
+      .then(value => { if (!pending.signal.aborted) setPair(value) })
       .catch(err => {
         if (!pending.signal.aborted) {
           setError(getError(err))
@@ -90,7 +93,7 @@ export function NearbySender({
     if (!signal || signal.aborted) return
     setState("connecting")
     try {
-      await sendNearbyFiles(session, files.map(file => file.rawFile), signal, percent => {
+      await sendNearbyFiles({ ...session, trickle: pair?.trickle }, files.map(file => file.rawFile), signal, percent => {
         setState("sending")
         setProgress(percent)
       })
@@ -141,8 +144,8 @@ export function NearbySender({
       )}
       {state === "connecting" && (
         <div className="upload-activity">
-          <TransferMotion stage="preparing" nearby />
-          <p role="status" className="text-center text-sm text-muted-foreground">Opening a direct connection…</p>
+          <TransferMotion stage="connecting" nearby />
+          <p role="status" className="text-center text-sm text-muted-foreground">Finding a direct route between your devices…</p>
         </div>
       )}
       {state === "sending" && (
@@ -154,10 +157,20 @@ export function NearbySender({
       {state === "done" && <p role="status" className="text-sm text-muted-foreground">The receiver got {count}.</p>}
       {failed && <p role="alert" className="text-sm text-destructive">{expired ? "The PIN expired. Get a new one to try again." : error}</p>}
       <div className="flex flex-wrap gap-2">
+        {failed && <Button disabled={retrying} onClick={async () => {
+          setRetrying(true)
+          try {
+            await onRetry()
+          } catch (err) {
+            setError(getError(err))
+            setState("failed")
+            setRetrying(false)
+          }
+        }}>{retrying ? "Getting a PIN…" : "Get a new PIN"}</Button>}
         {state === "done" ? <Button onClick={onDone}>Done</Button> : (
-          <Button variant="outline" onClick={() => leave(onBack)}>{failed ? "Back to files" : "Cancel"}</Button>
+          <Button disabled={retrying} variant="outline" onClick={() => leave(onBack)}>{failed ? "Back to files" : "Cancel"}</Button>
         )}
-        {failed && onCloud && <Button onClick={() => leave(onCloud)}>Switch to cloud upload</Button>}
+        {failed && onCloud && <Button disabled={retrying} variant="outline" onClick={() => leave(onCloud)}>Switch to cloud upload</Button>}
       </div>
     </section>
   )
@@ -231,7 +244,7 @@ export function NearbyReceiver({
           Waiting for the sender. Ask them to confirm <strong className="font-mono text-foreground">{session.comparison}</strong> on their screen.
         </p>
       )}
-      {state === "connecting" && <p role="status" className="text-sm text-muted-foreground">Opening a direct connection…</p>}
+      {state === "connecting" && <p role="status" className="text-sm text-muted-foreground">Finding a direct route between your devices…</p>}
       {state === "receiving" && <TransferProgress percent={progress} action="Receiving files directly" />}
       {state === "failed" && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {state === "done" && (

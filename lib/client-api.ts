@@ -22,8 +22,9 @@ export async function request<T>(input: string, init?: RequestInit): Promise<T> 
   }
   const body = await res.json().catch(() => ({}))
   if (!res.ok) {
-    const err = new Error(body?.error || `Request failed (${res.status})`) as Error & { status?: number }
+    const err = new Error(body?.error || `Request failed (${res.status})`) as Error & { status?: number; code?: string }
     err.status = res.status
+    if (typeof body?.code === 'string') err.code = body.code
     throw err
   }
   return body as T
@@ -64,8 +65,7 @@ function putWithProgress(url: string, file: File, contentType: string, onProgres
       // (warn, not error: console.error opens Next's full-screen dev overlay for something the UI already reports.)
       console.warn(`[upload] PUT to storage failed. If this happens for every file, "${window.location.origin}" is probably missing from the R2 bucket's CORS AllowedOrigins (see README step 3).`)
       // Origins must match exactly: localhost, 127.0.0.1 and a LAN IP such as 192.168.x.x are all different origins.
-      const devHint = process.env.NODE_ENV === 'production' ? '' : ` [dev: add ${window.location.origin} to the R2 bucket CORS AllowedOrigins, or open the site via http://localhost:3000]`
-      reject(new Error(`Upload of "${file.name}" failed. Check your connection and try again.${devHint}`))
+      reject(new Error(`Upload of "${file.name}" could not reach cloud storage. Try again or send nearby on the same network.`))
     }
     xhr.onabort = () => reject(signal.reason ?? new Error('Upload cancelled'))
     xhr.send(file)
@@ -73,8 +73,8 @@ function putWithProgress(url: string, file: File, contentType: string, onProgres
 }
 
 export type UploadProgress =
-  | { stage: 'preparing' | 'finishing'; total: number }
-  | { stage: 'uploading'; total: number; uploaded: number }
+  | { stage: 'preparing' | 'connecting' | 'finishing'; total: number }
+  | { stage: 'uploading'; total: number; uploaded: number; completed: number }
 
 /** Presign -> PUT every file straight to storage (3 at a time) -> finalize into a share. */
 export async function createFileShare(
@@ -95,10 +95,12 @@ export async function createFileShare(
       files: files.map(f => ({ name: f.name, type: f.type || 'application/octet-stream', size: f.size })),
     }, signal)
     const loaded: number[] = new Array(files.length).fill(0)
+    let completed = 0
     const report = () => {
-      if (!signal.aborted) onProgress({ stage: 'uploading', total, uploaded: loaded.reduce((a, b) => a + b, 0) })
+      const uploaded = loaded.reduce((a, b) => a + b, 0)
+      if (uploaded > 0 && !signal.aborted) onProgress({ stage: 'uploading', total, uploaded, completed })
     }
-    report()
+    onProgress({ stage: 'connecting', total })
 
     let next = 0
     await Promise.all(
@@ -111,6 +113,7 @@ export async function createFileShare(
             report()
           }, signal)
           loaded[i] = files[i].size
+          completed++
           report()
         }
       }),

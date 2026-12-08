@@ -247,7 +247,7 @@
   }
 
   .upload-activity {
-    @apply overflow-hidden rounded-2xl border border-border px-5 py-6 sm:px-8 sm:py-7;
+    @apply flex min-h-[16.5rem] flex-col justify-center overflow-hidden rounded-2xl border border-border px-5 py-6 sm:px-8 sm:py-7;
   }
 
   .transfer-motion {
@@ -268,6 +268,12 @@
     @apply bg-secondary;
   }
 
+  .transfer-motion[data-stage="connecting"] .transfer-destination::after {
+    content: "";
+    @apply pointer-events-none absolute -inset-1 rounded-[inherit] border border-gold-soft/60;
+    animation: transfer-signal 1.6s ease-out infinite;
+  }
+
   .transfer-motion[data-stage="finishing"] .transfer-destination {
     color: hsl(var(--success));
     animation: transfer-settle 380ms cubic-bezier(.2, .85, .34, 1.15) both;
@@ -282,24 +288,23 @@
     @apply absolute inset-0 origin-left rounded-full bg-gold-soft transition-transform duration-300 ease-out;
   }
 
-  .transfer-lane i {
+  .transfer-probe {
     @apply absolute inset-y-0 left-0 w-1/4 rounded-full;
     background: linear-gradient(to right, transparent, hsl(var(--gold-soft) / 0.85));
-    animation: transfer-packet 1.5s linear infinite;
-  }
-
-  .transfer-lane i:nth-of-type(2) { animation-delay: -0.5s; }
-  .transfer-lane i:nth-of-type(3) { animation-delay: -1s; }
-  .transfer-motion[data-stage="finishing"] .transfer-lane i { display: none; }
-
-  .upload-indeterminate {
-    @apply relative h-2 overflow-hidden rounded-full bg-secondary;
-  }
-
-  .upload-indeterminate::before {
-    content: "";
-    @apply absolute inset-y-0 left-0 w-1/4 rounded-full bg-gold-soft;
     animation: transfer-packet 1.4s ease-in-out infinite;
+  }
+
+  .transfer-cursor {
+    @apply absolute inset-y-0 size-1 -translate-x-1/2 rounded-full bg-gold transition-[left] duration-300 ease-out;
+  }
+
+  .transfer-check path {
+    stroke-dasharray: 26;
+    animation: transfer-check 450ms cubic-bezier(.2, .7, .3, 1) both;
+  }
+
+  .upload-failure {
+    animation: reveal-code 220ms ease-out both;
   }
 
   .share-ready-icon {
@@ -329,6 +334,16 @@
     from { transform: translate3d(-100%, 0, 0); }
     to { transform: translate3d(400%, 0, 0); }
   }
+
+  @keyframes transfer-signal {
+    from { opacity: 0.65; transform: scale(.97); }
+    to { opacity: 0; transform: scale(1.2); }
+  }
+
+  @keyframes transfer-check {
+    from { stroke-dashoffset: 26; }
+    to { stroke-dashoffset: 0; }
+  }
 }
 
 @layer utilities {
@@ -347,6 +362,7 @@
     display: none;
   }
   .transfer-lane i { display: none; }
+  .transfer-motion[data-stage="connecting"] .transfer-destination::after { display: none; }
   *,
   *::before,
   *::after {

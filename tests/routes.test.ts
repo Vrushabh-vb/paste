@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { setStorageForTests } from '@/lib/server/storage'
 import { resetRateLimitsForTests } from '@/lib/server/rate-limit'
-import { MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_FILES_SIZE, NEARBY_PIN_TTL_MS } from '@/lib/config'
+import { MAX_FILE_SIZE, MAX_FILES, MAX_TOTAL_FILES_SIZE, NEARBY_PIN_TTL_MS, UPLOAD_ORIGIN_BLOCKED } from '@/lib/config'
 import { POST as upload } from '@/app/api/upload/route'
 import { POST as createShare } from '@/app/api/share/route'
 import { GET as getShare, PUT as putShare } from '@/app/api/share/[ref]/route'
@@ -78,6 +78,31 @@ describe('Nearby PIN pairing', () => {
     expect(objects[0][1].body).not.toContain('a=candidate:')
   })
 
+  it('exchanges late direct candidates on both sides and deduplicates retries', async () => {
+    const sender = await (await startNearby(req('POST', '/api/nearby?trickle'))).json()
+    const path = '/api/nearby/' + sender.pin
+    const params = ctx({ pin: sender.pin })
+    const receiver = await (await joinNearby(req('POST', path + '?trickle'), params)).json()
+    expect(receiver.trickle).toBe(true)
+    const headers = (token: string) => ({ authorization: 'Bearer ' + token })
+    const write = (token: string, body: object) => signalNearby(req('PUT', path, body, headers(token)), params)
+    const read = async (token: string) => (await getNearby(req('GET', path, undefined, headers(token)), params)).json()
+    const description = sdp(3000).split('a=candidate:')[0]
+    const host = 'candidate:1 1 udp 42 peer.local 4000 typ host'
+    const reflexive = 'candidate:2 1 udp 40 192.0.2.2 4001 typ srflx raddr 0.0.0.0 rport 0'
+    expect((await write(receiver.token, { candidates: [host] })).status).toBe(409)
+    expect((await write(sender.token, { sdp: description })).status).toBe(200)
+    expect((await write(receiver.token, { sdp: description })).status).toBe(200)
+    await Promise.all([write(sender.token, { candidates: [host] }), write(receiver.token, { candidates: [reflexive] })])
+    expect((await write(sender.token, { candidates: [host, reflexive, ''] })).status).toBe(200)
+    expect((await write(sender.token, { candidates: [reflexive.replace('srflx', 'relay')] })).status).toBe(400)
+    expect((await read(receiver.token)).candidates).toEqual([host, reflexive, ''])
+    expect((await read(sender.token)).candidates).toEqual([reflexive])
+    await stopNearby(req('DELETE', path, undefined, headers(sender.token)), params)
+    expect((await read(receiver.token))).toEqual({ closed: true })
+    expect([...storage.objects.values()][0].body).not.toContain('candidate:')
+  })
+
   it('keeps a PIN valid across a slot boundary and rejects it after its lifetime', async () => {
     const startAt = 11 * NEARBY_PIN_TTL_MS - 20
     const clock = vi.spyOn(Date, 'now').mockReturnValue(startAt)
@@ -140,6 +165,20 @@ describe('POST /api/upload', () => {
     const res = await upload(req('POST', '/api/upload', { files: mb6 }))
     expect(res.status).toBe(503)
     expect((await res.json()).error).toMatch(/capacity/i)
+  })
+
+  it('reports a blocked upload origin before signing URLs or using capacity', async () => {
+    process.env.DAILY_UPLOAD_CAP_MB = '1'
+    const origin = 'https://preview.example.test'
+    const allowsUploadOrigin = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    Object.assign(storage, { allowsUploadOrigin })
+    const files = [{ name: 'example.pdf', size: 800_000 }]
+    const blocked = await upload(req('POST', '/api/upload', { files }, { origin }))
+    expect(blocked.status).toBe(503)
+    expect(await blocked.json()).toMatchObject({ code: UPLOAD_ORIGIN_BLOCKED })
+    expect(allowsUploadOrigin).toHaveBeenCalledWith(origin)
+    expect(storage.presigned).toHaveLength(0)
+    expect((await upload(req('POST', '/api/upload', { files }, { origin }))).status).toBe(200)
   })
 
   it('rate-limits a single IP', async () => {

@@ -27,6 +27,8 @@ export interface Storage {
   head(key: string): Promise<{ size: number; contentType?: string } | null>
   list(prefix: string, opts?: { maxKeys?: number }): Promise<StoredObjectInfo[]>
   deleteMany(keys: string[]): Promise<number>
+  /** False means the bucket explicitly refused the browser's upload preflight. */
+  allowsUploadOrigin?(origin: string): Promise<boolean | undefined>
   /** URL the browser PUTs to. Content-Length and Content-Type are signed, so the real size is enforced by R2. */
   presignPut(
     key: string,
@@ -40,10 +42,52 @@ export interface Storage {
 
 // ─── R2 implementation ────────────────────────────────────
 class R2Storage implements Storage {
+  private uploadOrigins = new Map<string, number>()
+
   constructor(
     private client: S3Client,
     private bucket: string,
+    private endpoint: string,
   ) {}
+
+  async allowsUploadOrigin(origin: string): Promise<boolean | undefined> {
+    try {
+      const parsed = new URL(origin)
+      if (parsed.origin !== origin || !['http:', 'https:'].includes(parsed.protocol)) return
+      if ((this.uploadOrigins.get(origin) ?? 0) > Date.now()) return true
+
+      // R2 handles preflights at the bucket level. No object or signed URL is needed.
+      const url = `${this.endpoint}/${encodeURIComponent(this.bucket)}/_upload-preflight`
+      const res = await fetch(url, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: origin,
+          'Access-Control-Request-Method': 'PUT',
+          'Access-Control-Request-Headers': 'content-type',
+        },
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(2500),
+      })
+      if (res.ok) {
+        const permits = (header: string, value: string) =>
+          (res.headers.get(header) ?? '').split(',').some(item => ['*', value].includes(item.trim().toLowerCase()))
+        const allowed = permits('Access-Control-Allow-Origin', origin.toLowerCase()) &&
+          permits('Access-Control-Allow-Methods', 'put') &&
+          permits('Access-Control-Allow-Headers', 'content-type')
+        if (allowed) {
+          // Keep the cache small and recheck regularly so policy changes take effect.
+          if (this.uploadOrigins.size >= 32) this.uploadOrigins.clear()
+          this.uploadOrigins.set(origin, Date.now() + 60_000)
+        }
+        return allowed
+      }
+      if (res.status === 403 && /\bCORS\b/i.test(await res.text())) return false
+    } catch {
+      // An inconclusive probe should not prevent the browser from trying its own preflight.
+      return undefined
+    }
+  }
 
   async put(key: string, body: string, opts: Parameters<Storage['put']>[2] = {}) {
     try {
@@ -159,16 +203,17 @@ export function getStorage(): Storage {
       'Storage is not configured (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME)',
     )
   }
+  const endpoint = `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`
   const client = new S3Client({
     region: 'auto',
-    endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+    endpoint,
     credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY },
     forcePathStyle: true,
     // Without this the SDK bakes a CRC32 of an *empty* body into presigned PUT URLs.
     requestChecksumCalculation: 'WHEN_REQUIRED',
     responseChecksumValidation: 'WHEN_REQUIRED',
   })
-  current = new R2Storage(client, R2_BUCKET_NAME)
+  current = new R2Storage(client, R2_BUCKET_NAME, endpoint)
   return current
 }
 

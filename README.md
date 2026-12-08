@@ -26,7 +26,7 @@ cron   Vercel Cron, daily ──▶ /api/cron/cleanup ──▶ deletes expired 
 
 Connect both devices to the same Wi-Fi and open PlainText on both. On the sender, add files, turn on **Send nearby**, and select **Get nearby PIN**. On the receiver, enter the four-digit PIN in **Receive** and press Enter. The sender checks the confirmation number and approves the transfer.
 
-The PIN works for three minutes and pairs one receiver. The site exchanges short-lived connection details through the existing private R2 bucket. A WebRTC data channel carries the files directly between the browsers. Keep both pages open until the receiver gets the files. If the Wi-Fi prevents devices from connecting, use the normal cloud upload.
+The PIN works for three minutes and pairs one receiver. The site exchanges short-lived connection details through the existing private R2 bucket. A WebRTC data channel carries the files directly between the browsers. Keep both pages open until the receiver gets the files. Both browsers exchange ICE candidates as they become available. Cloudflare STUN helps discover additional direct routes and sees the requesting IP address. Nearby uses no TURN relay or cloud file storage. Pairing needs internet access. On guest Wi-Fi or a VPN that isolates devices, use a private Wi-Fi or phone hotspot and select **Get a new PIN**. Your selected files stay in place.
 
 Nearby transfers support up to 1 GB per file and 2 GB total, with up to 10 files. Above the cloud limits of 100 MB per file or 500 MB total, the receiver needs a browser that supports writing to the origin private file system, an HTTPS or localhost address, and enough available storage. The transfer writes in bounded batches on the receiver, and the receiver saves the files from PlainText after it finishes.
 
@@ -90,7 +90,9 @@ R2 → your bucket → Settings → **CORS Policy** → Add:
 
 Origins must match **exactly** (scheme + host + port): `http://localhost:3000`, `http://127.0.0.1:3000` and a LAN address
 like `http://192.168.1.20:3000` (the "Network" URL `npm run dev` prints, needed to test from a phone) are three different origins.
-Use `"*"` for `AllowedOrigins` if you also want Vercel preview deployments and LAN testing to upload.
+Add your production hostname and any Vercel preview origins you use. A stable preview alias avoids updating the bucket for each deploy. R2 also supports a single wildcard in an origin pattern, for example `https://YOUR-PROJECT-*-YOUR-VERCEL-SCOPE.vercel.app`.
+
+PlainText checks the browser origin with R2 before reserving upload capacity. If R2 refuses the preflight, add the exact site origin to your bucket's policy, then retry. Nearby transfers use the existing pairing endpoint and can still work while the cloud upload policy is being corrected.
 Check it: this must return `200` with an `access-control-allow-origin` header, not `403 CORS not configured`:
 
 ```bash

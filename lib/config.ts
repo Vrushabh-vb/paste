@@ -52,6 +52,7 @@ export const ID_REGEX = new RegExp(`^[${ID_ALPHABET}]{${ID_LENGTH}}$`)
 
 export const NEARBY_PIN_REGEX = /^\d{4}$/
 export const NEARBY_PIN_TTL_MS = 3 * 60_000
+export const UPLOAD_ORIGIN_BLOCKED = 'upload_origin_blocked'
 
 // ─── Storage layout (R2 keys) ─────────────────────────────
 export const PREFIX_SHARE = 's/'     // s/{id}.json    share manifest

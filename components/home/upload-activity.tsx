@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { CloudUpload, FileText, Laptop, Radio, ShieldCheck, X } from "lucide-react"
+import { Check, CloudOff, CloudUpload, FileText, Laptop, Radio, X } from "lucide-react"
 import type { AnimationItem } from "lottie-web"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
@@ -53,7 +53,7 @@ function CloudMotion() {
 }
 
 export function TransferMotion({ stage, progress, nearby }: {
-  stage: "preparing" | "transferring" | "finishing"
+  stage: "preparing" | "connecting" | "transferring" | "finishing"
   progress?: number
   nearby?: boolean
 }) {
@@ -64,10 +64,11 @@ export function TransferMotion({ stage, progress, nearby }: {
       </span>
       <span className="transfer-lane">
         <span className="transfer-lane-fill" style={{ transform: `scaleX(${(progress ?? 0) / 100})` }} />
-        <i /><i /><i />
+        {stage === "connecting" && <i className="transfer-probe" />}
+        {stage === "transferring" && <i className="transfer-cursor" style={{ left: `${progress ?? 0}%` }} />}
       </span>
       <span className="transfer-tile transfer-destination">
-        {stage === "finishing" ? <ShieldCheck className="size-7" /> :
+        {stage === "finishing" ? <Check className="transfer-check size-8" strokeWidth={1.8} /> :
           nearby ? <Radio className="size-7" /> : <CloudMotion />}
       </span>
     </div>
@@ -75,7 +76,8 @@ export function TransferMotion({ stage, progress, nearby }: {
 }
 
 const LABELS = {
-  preparing: "Preparing upload",
+  preparing: "Checking cloud storage",
+  connecting: "Connecting to storage",
   uploading: "Uploading files",
   finishing: "Creating your share code",
 }
@@ -86,13 +88,16 @@ export function UploadActivity({ progress, count, onCancel }: {
   onCancel: () => void
 }) {
   const value = progress.stage === "uploading" ? Math.floor(progress.uploaded / progress.total * 100) : undefined
+  const label = progress.stage === "uploading" && value === 100 && progress.completed < count
+    ? "Confirming uploads"
+    : LABELS[progress.stage]
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     heading.current?.scrollIntoView({ block: "nearest", behavior: "instant" })
     heading.current?.focus({ preventScroll: true })
   }, [])
   return (
-    <div className="upload-activity animate-fade-up">
+    <div className="upload-activity animate-fade-up" data-upload-stage={progress.stage}>
       <TransferMotion
         stage={progress.stage === "uploading" ? "transferring" : progress.stage}
         progress={progress.stage === "finishing" ? 100 : value}
@@ -101,23 +106,48 @@ export function UploadActivity({ progress, count, onCancel }: {
         <div className="flex items-baseline justify-between gap-3">
           <div>
             <h3 ref={heading} tabIndex={-1} aria-live="polite" className="text-[17px] font-semibold tracking-tight outline-none">
-              {LABELS[progress.stage]}
+              {label}
             </h3>
             <p className="mt-0.5 text-xs text-muted-foreground tabular">
               {progress.stage === "uploading"
-                ? `${formatBytes(progress.uploaded)} of ${formatBytes(progress.total)}`
-                : `${count} ${count === 1 ? "file" : "files"} · ${formatBytes(progress.total)}`}
+                ? `${formatBytes(progress.uploaded)} of ${formatBytes(progress.total)} sent`
+                : progress.stage === "finishing"
+                  ? `${count} ${count === 1 ? "file uploaded" : "files uploaded"}`
+                  : `${count} ${count === 1 ? "file" : "files"} · ${formatBytes(progress.total)}`}
             </p>
           </div>
-          {value !== undefined && <span className="font-mono text-lg font-semibold text-gold" aria-hidden>{value}%</span>}
+          {value !== undefined && <span className="font-mono text-2xl font-medium tracking-tight text-gold tabular" aria-hidden>{value}%</span>}
         </div>
-        {value !== undefined ? <Progress className="h-2" value={value} aria-label="Upload progress" /> :
-          <div className="upload-indeterminate" aria-hidden />}
+        {value !== undefined && <Progress className="h-1.5" value={value} aria-label="Upload progress" />}
+        {progress.stage === "uploading" && count > 1 && (
+          <p className="text-xs text-muted-foreground tabular">{progress.completed} of {count} files confirmed</p>
+        )}
         {progress.stage !== "finishing" && (
           <Button variant="ghost" size="sm" onClick={onCancel} className="-ml-2.5">
             <X /> Cancel upload
           </Button>
         )}
+      </div>
+    </div>
+  )
+}
+
+export function UploadFailure({ message, blocked, onNearby }: {
+  message: string
+  blocked: boolean
+  onNearby: () => void
+}) {
+  return (
+    <div className="upload-failure flex items-start gap-3 rounded-xl border border-destructive/25 bg-destructive/5 p-3.5">
+      <CloudOff className="mt-0.5 size-5 shrink-0 text-destructive" aria-hidden />
+      <div className="min-w-0">
+        <div role="alert">
+          <p className="text-sm font-semibold">{blocked ? "Cloud upload is blocked for this site" : "Upload interrupted"}</p>
+          <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{message}</p>
+        </div>
+        <Button variant="outline" size="sm" className="mt-3 h-8" onClick={onNearby}>
+          <Radio /> Send nearby instead
+        </Button>
       </div>
     </div>
   )

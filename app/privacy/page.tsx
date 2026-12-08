@@ -22,7 +22,8 @@ export default function PrivacyPage() {
       <p>
         Nearby files travel directly between the two browsers over an encrypted connection. To pair the devices, we
         temporarily store the transfer PIN and connection details, which may include network addresses. The PIN expires
-        after three minutes, and the daily cleanup removes expired pairing records.
+        after three minutes, and the daily cleanup removes expired pairing records. During connection setup, the browsers
+        contact Cloudflare’s STUN service to discover their public network addresses. File contents travel between the devices.
       </p>
 
       <h2>How long we keep it</h2>

@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { ExpiryPicker } from "@/components/home/expiry-picker"
 import { FileDropzone } from "@/components/home/file-dropzone"
 import { NearbySender } from "@/components/home/nearby-transfer"
-import { UploadActivity } from "@/components/home/upload-activity"
+import { UploadActivity, UploadFailure } from "@/components/home/upload-activity"
 import { createFileShare, createTextShare, type CreatedShare, type UploadProgress } from "@/lib/client-api"
 import {
   CLOUD_FILE_LIMITS,
@@ -21,10 +21,11 @@ import {
   MAX_TEXT_BYTES,
   MB,
   NEARBY_FILE_LIMITS,
+  UPLOAD_ORIGIN_BLOCKED,
 } from "@/lib/config"
 import { looksLikeCode } from "@/lib/detect-code"
 import { formatBytes, utf8Length } from "@/lib/format"
-import { startNearbySession, supportsNearby, type NearbySession } from "@/lib/nearby-client"
+import { endNearbySession, startNearbySession, supportsNearby, type NearbySession } from "@/lib/nearby-client"
 import { needsDisk } from "@/lib/nearby-files"
 import { nameClipboardFile, stageFiles, type StagedFile } from "@/lib/stage-files"
 import { saveToHistory, type ShareHistoryItem } from "@/lib/store"
@@ -70,7 +71,7 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
   const [autoShare, setAutoShare] = useState(false)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<UploadProgress | null>(null)
-  const [uploadError, setUploadError] = useState("")
+  const [uploadError, setUploadError] = useState<{ message: string; blocked: boolean } | null>(null)
   const [dragging, setDragging] = useState(false)
   const [nearby, setNearby] = useState(false)
   const [nearbySession, setNearbySession] = useState<NearbySession | null>(null)
@@ -111,7 +112,7 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
     const previousCount = filesRef.current.length
     const { files: next, errors } = stageFiles(filesRef.current, incoming, NEARBY_FILE_LIMITS)
     errors.slice(0, 3).forEach(message => toast.error(message))
-    setUploadError("")
+    setUploadError(null)
     filesRef.current = next
     setFiles(next)
     if (next.length > 0) setMode("files")
@@ -186,7 +187,7 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
     busyRef.current = true
     setBusy(true)
     setProgress(null)
-    setUploadError("")
+    setUploadError(null)
     try {
       if (sendLocally) {
         if (!supportsNearby()) throw new Error("This browser does not support nearby sharing. Try a current browser or use cloud upload.")
@@ -212,7 +213,10 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
     } catch (err) {
       const message = err instanceof Error ? err.message : "Something went wrong. Please try again."
       if (uploadController.current?.signal.aborted) toast.info("Upload cancelled. Your files are still selected.")
-      else if (uploadController.current) setUploadError(message)
+      else if (uploadController.current) {
+        const blocked = err instanceof Error && "code" in err && err.code === UPLOAD_ORIGIN_BLOCKED
+        setUploadError({ message, blocked })
+      }
       else toast.error(message)
     } finally {
       uploadController.current = null
@@ -245,6 +249,12 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
   if (nearbySession) {
     return (
       <NearbySender
+        key={nearbySession.token}
+        onRetry={async () => {
+          const fresh = await startNearbySession()
+          void endNearbySession(nearbySession)
+          setNearbySession(fresh)
+        }}
         session={nearbySession}
         files={files}
         onBack={() => setNearbySession(null)}
@@ -290,7 +300,10 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
               <label htmlFor="opt-nearby" className="flex cursor-pointer items-center gap-2.5 text-sm font-medium">
                 <Radio className={cn("hidden size-4 sm:block", nearby ? "text-gold" : "text-muted-foreground")} aria-hidden />
                 <span>Nearby</span>
-                <Switch id="opt-nearby" aria-label="Send nearby" checked={nearby} onCheckedChange={setNearby} disabled={busy} />
+                <Switch id="opt-nearby" aria-label="Send nearby" checked={nearby} onCheckedChange={value => {
+                  setNearby(value)
+                  if (value) setUploadError(null)
+                }} disabled={busy} />
               </label>
             )}
           </div>
@@ -350,7 +363,13 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
                       These files exceed the cloud limit. Turn on <strong>Send nearby</strong> to keep them in the transfer.
                     </p>
                   )}
-                  {uploadError && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive">{uploadError}</p>}
+                  {uploadError && (
+                    <UploadFailure
+                      message={uploadError.message}
+                      blocked={uploadError.blocked}
+                      onNearby={() => { setNearby(true); setUploadError(null) }}
+                    />
+                  )}
                 </>
               )}
             </TabsContent>

@@ -1,4 +1,4 @@
-import { request } from '@/lib/client-api'
+import { waitForNearbySignal, withNearbyChannel, type NearbySession } from './nearby-connection'
 import { CLOUD_FILE_LIMITS, NEARBY_FILE_LIMITS } from '@/lib/config'
 import {
   createNearbyStorage,
@@ -12,57 +12,12 @@ import {
   type ReceivedFiles,
 } from '@/lib/nearby-files'
 
-export type NearbySession = { pin: string; token: string; expiresInMs: number }
-export type JoinedNearbySession = NearbySession & { comparison: string }
-type Signals = { comparison?: string; offer?: string; answer?: string; closed?: boolean }
+export { startNearbySession, joinNearbySession, endNearbySession, supportsNearby, waitForNearbySignal } from './nearby-connection'
+export type { NearbySession, JoinedNearbySession } from './nearby-connection'
 
-const endpoint = '/api/nearby'
 const chunkBytes = 16 * 1024
 const bufferLimit = 1024 * 1024
-const connectionTimeout = 20_000
-const stalled = 'The nearby transfer stopped. Keep both devices on the same Wi-Fi and try again.'
-const timedSignal = (signal?: AbortSignal) => signal
-  ? AbortSignal.any([signal, AbortSignal.timeout(12_000)])
-  : AbortSignal.timeout(12_000)
-
-export function supportsNearby() {
-  return typeof RTCPeerConnection === 'function' && typeof AbortSignal.any === 'function'
-}
-
-export function startNearbySession() {
-  return request<NearbySession>(endpoint, { method: 'POST', signal: timedSignal() })
-}
-
-export function joinNearbySession(pin: string) {
-  return request<JoinedNearbySession>(`${endpoint}/${pin}`, { method: 'POST', signal: timedSignal() })
-}
-
-function signalRequest<T>(session: NearbySession, init: RequestInit = {}) {
-  const headers = new Headers(init.headers)
-  headers.set('Authorization', `Bearer ${session.token}`)
-  return request<T>(`${endpoint}/${session.pin}`, { ...init, headers, signal: timedSignal(init.signal ?? undefined) })
-}
-
-export async function waitForNearbySignal(session: NearbySession, field: 'comparison' | 'offer' | 'answer', signal: AbortSignal) {
-  while (true) {
-    signal.throwIfAborted()
-    const state = await signalRequest<Signals>(session, { signal })
-    if (state.closed) throw new Error('The other device ended the nearby transfer.')
-    const value = state[field]
-    if (value) return value
-    await new Promise(resolve => setTimeout(resolve, 1000))
-  }
-}
-
-export async function endNearbySession(session: NearbySession) {
-  await signalRequest(session, { method: 'DELETE' }).catch(() => undefined)
-}
-
-async function sendSignal(session: NearbySession, sdp: string, signal: AbortSignal) {
-  await signalRequest(session, {
-    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sdp }), signal,
-  })
-}
+const stalled = 'The nearby transfer stopped. Keep both pages open and try again.'
 
 function waitForEvent(
   target: EventTarget,
@@ -98,27 +53,6 @@ function waitForEvent(
   })
 }
 
-async function localSignal(peer: RTCPeerConnection, description: RTCSessionDescriptionInit, signal: AbortSignal) {
-  await peer.setLocalDescription(description)
-  while (peer.iceGatheringState !== 'complete') {
-    await waitForEvent(peer, 'icegatheringstatechange', signal, 8000, 'This browser could not find a nearby network connection.')
-  }
-  const sdp = peer.localDescription?.sdp
-  if (!sdp || !/^a=candidate:/m.test(sdp)) throw new Error('This browser could not find a nearby network connection.')
-  return sdp
-}
-
-function newPeer(signal: AbortSignal) {
-  signal.throwIfAborted()
-  const peer = new RTCPeerConnection({ iceServers: [] })
-  const close = () => {
-    signal.removeEventListener('abort', close)
-    peer.close()
-  }
-  signal.addEventListener('abort', close, { once: true })
-  return { peer, close }
-}
-
 async function checkReceipt(channel: RTCDataChannel, expected: string, signal: AbortSignal) {
   const receipt = await waitForEvent(channel, 'message', signal, 40_000, stalled) as MessageEvent
   if (typeof receipt.data === 'string' && receipt.data.startsWith('error:')) {
@@ -130,18 +64,10 @@ async function checkReceipt(channel: RTCDataChannel, expected: string, signal: A
 export async function sendNearbyFiles(
   session: NearbySession, files: File[], signal: AbortSignal, onProgress: (pct: number) => void,
 ) {
-  const { peer, close } = newPeer(signal)
-  try {
-    const manifest = files.map(file => ({ name: nearbyFileName(file.name), size: file.size }))
-    const disk = needsDisk(manifest)
-    const channel = peer.createDataChannel(disk ? DISK_CHANNEL : 'files')
-    await sendSignal(session, await localSignal(peer, await peer.createOffer(), signal), signal)
-    const answer = await waitForNearbySignal(session, 'answer', signal)
-    await peer.setRemoteDescription({ type: 'answer', sdp: answer })
-    if (channel.readyState !== 'open') {
-      await waitForEvent(channel, 'open', signal, connectionTimeout, 'A direct connection could not be opened. Check that both devices are on the same Wi-Fi.')
-    }
-
+  const manifest = files.map(file => ({ name: nearbyFileName(file.name), size: file.size }))
+  const disk = needsDisk(manifest)
+  const label = disk ? DISK_CHANNEL : 'files'
+  return withNearbyChannel(session, { label }, signal, async (channel, peer) => {
     const total = manifest.reduce((sum, file) => sum + file.size, 0)
     const preferredChunk = disk ? DISK_CHUNK_BYTES : chunkBytes
     const chunkSize = Math.min(peer.sctp?.maxMessageSize || preferredChunk, preferredChunk)
@@ -176,9 +102,7 @@ export async function sendNearbyFiles(
     }
     channel.send('complete')
     await checkReceipt(channel, 'received', signal)
-  } finally {
-    close()
-  }
+  })
 }
 
 function collectFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: (pct: number) => void): Promise<ReceivedFiles> {
@@ -375,25 +299,8 @@ export async function receiveNearbyFiles(
 ) {
   const offer = await waitForNearbySignal(session, 'offer', signal)
   onConnecting()
-  const { peer, close } = newPeer(signal)
-  try {
-    const incoming = waitForEvent(peer, 'datachannel', signal, connectionTimeout, 'A direct connection could not be opened. Check that both devices are on the same Wi-Fi.')
-      .then(event => {
-        const channel = (event as RTCDataChannelEvent).channel
-        channel.addEventListener('close', close, { once: true })
-        return channel.label === DISK_CHANNEL
-          ? collectDiskFiles(channel, signal, onProgress)
-          : collectFiles(channel, signal, onProgress)
-      })
-    const answer = async () => {
-      await peer.setRemoteDescription({ type: 'offer', sdp: offer })
-      await sendSignal(session, await localSignal(peer, await peer.createAnswer(), signal), signal)
-    }
-    const [files] = await Promise.all([incoming, answer()])
-    // The sender closes the channel when the acknowledgement arrives.
-    return files
-  } catch (error) {
-    close()
-    throw error
-  }
+  return withNearbyChannel(session, { offer: offer.offer }, signal, channel =>
+    channel.label === DISK_CHANNEL
+      ? collectDiskFiles(channel, signal, onProgress)
+      : collectFiles(channel, signal, onProgress))
 }

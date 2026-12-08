@@ -11,6 +11,9 @@ type Session = {
   comparison?: string
   offer?: string
   answer?: string
+  trickle?: boolean
+  senderIce?: string[]
+  receiverIce?: string[]
   closed?: boolean
 }
 
@@ -53,10 +56,10 @@ export function getNearbyStorage(): NearbyStore {
   }
 }
 
-export async function startNearby(store: NearbyStore, now = Date.now()) {
+export async function startNearby(store: NearbyStore, now = Date.now(), trickle = false) {
   const slot = slotAt(now)
   const token = newToken()
-  const session: Session = { expiresAt: now + NEARBY_PIN_TTL_MS, sender: hash(token) }
+  const session: Session = { expiresAt: now + NEARBY_PIN_TTL_MS, sender: hash(token), trickle }
   for (let attempt = 0; attempt < 12; attempt++) {
     const pin = String(randomInt(5000) * 2 + slot % 2).padStart(4, '0')
     const written = await store.put(keyFor(slot, pin), JSON.stringify(session), { ...writeOptions, ifNoneMatch: true })
@@ -91,7 +94,7 @@ async function updateSession<T>(
   throw new ShareError('The nearby connection changed. Please try again.', 409)
 }
 
-export async function joinNearby(store: NearbyStore, pin: string) {
+export async function joinNearby(store: NearbyStore, pin: string, trickle = false) {
   const token = newToken()
   const comparison = String(randomInt(100, 1000))
   return updateSession(store, pin, session => {
@@ -99,7 +102,8 @@ export async function joinNearby(store: NearbyStore, pin: string) {
     if (session.receiver) throw new ShareError('Another device has already entered this PIN.', 409)
     session.receiver = hash(token)
     session.comparison = comparison
-    return { pin, token, comparison, expiresInMs: Math.max(0, session.expiresAt - Date.now()) }
+    session.trickle = Boolean(session.trickle && trickle)
+    return { pin, token, comparison, trickle: session.trickle, expiresInMs: Math.max(0, session.expiresAt - Date.now()) }
   })
 }
 
@@ -120,17 +124,28 @@ export async function readNearby(store: NearbyStore, pin: string, authorization:
   const { session } = await readSession(store, pin)
   const role = getRole(session, digest)
   if (session.closed) return { closed: true }
-  if (role === 'sender') return { comparison: session.comparison, answer: session.answer }
-  return { offer: session.offer }
+  const trickle = session.trickle || undefined
+  if (role === 'sender') return { comparison: session.comparison, answer: session.answer, trickle, candidates: session.receiverIce }
+  return { offer: session.offer, trickle, candidates: session.senderIce }
 }
 
-export async function writeNearby(store: NearbyStore, pin: string, authorization: string | null, sdp: unknown) {
+function isDirectCandidate(line: unknown): line is string {
+  // One application m-line and ICE component. Empty marks the end of gathering.
+  return typeof line === 'string' && (line === '' || (line.length <= 1024 && !/[\r\n]/.test(line) &&
+    /^candidate:\S+ 1 (?:udp|tcp) \d+ \S+ \d+ typ (?:host|srflx|prflx)(?: |$)/i.test(line)))
+}
+
+export async function writeNearby(store: NearbyStore, pin: string, authorization: string | null, sdp: unknown, candidates?: unknown) {
   const digest = credentialDigest(authorization)
-  if (typeof sdp !== 'string' || Buffer.byteLength(sdp) > 16_384 || !sdp.startsWith('v=0') || !/^m=application /m.test(sdp)) {
+  if (sdp !== undefined && (typeof sdp !== 'string' || Buffer.byteLength(sdp) > 16_384 ||
+    !sdp.startsWith('v=0') || !/^m=application /m.test(sdp) || sdp.match(/^m=/gm)?.length !== 1)) {
     throw new ShareError('Invalid nearby connection data.', 400)
   }
-  const candidates = sdp.split(/\r?\n/).filter(line => line.startsWith('a=candidate:'))
-  if (!candidates.length || candidates.some(line => !/ typ host(?: |$)/.test(line))) {
+  if (candidates !== undefined && (!Array.isArray(candidates) || candidates.length > 64 || !candidates.every(isDirectCandidate))) {
+    throw new ShareError('Invalid nearby network candidates.', 400)
+  }
+  const embedded = typeof sdp === 'string' ? sdp.split(/\r?\n/).filter(line => line.startsWith('a=candidate:')) : []
+  if (embedded.some(line => !isDirectCandidate(line.slice(2)))) {
     throw new ShareError('Nearby sharing needs a direct network connection.', 400)
   }
   await updateSession(store, pin, session => {
@@ -139,8 +154,20 @@ export async function writeNearby(store: NearbyStore, pin: string, authorization
     if (!session.receiver) throw new ShareError('Wait for the receiver to enter the PIN.', 409)
     if (role === 'receiver' && !session.offer) throw new ShareError('Wait for the sender to approve.', 409)
     const field = role === 'sender' ? 'offer' : 'answer'
-    if (session[field] && session[field] !== sdp) throw new ShareError('This device has already connected.', 409)
-    session[field] = sdp
+    if (typeof sdp === 'string') {
+      if (!session.trickle && !embedded.length) throw new ShareError('Missing nearby network candidates.', 400)
+      if (session[field] && session[field] !== sdp) throw new ShareError('This device has already connected.', 409)
+      session[field] = sdp
+    } else if (!session[field] || !Array.isArray(candidates)) {
+      throw new ShareError('Missing nearby connection data.', 400)
+    }
+    if (Array.isArray(candidates)) {
+      if (!session.trickle) throw new ShareError('This session uses complete descriptions.', 400)
+      const ice = role === 'sender' ? 'senderIce' : 'receiverIce'
+      const merged = [...new Set<string>([...(session[ice] ?? []), ...candidates])]
+      if (merged.length > 64) throw new ShareError('Too many nearby network candidates.', 400)
+      session[ice] = merged
+    }
   })
 }
 
@@ -151,5 +178,7 @@ export async function closeNearby(store: NearbyStore, pin: string, authorization
     session.closed = true
     delete session.offer
     delete session.answer
+    delete session.senderIce
+    delete session.receiverIce
   })
 }
