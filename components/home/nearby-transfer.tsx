@@ -6,6 +6,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { TransferMotion } from "@/components/home/upload-activity"
+import { relayAvailability } from "@/lib/nearby-connection"
 import { formatCountdown, formatFileSize } from "@/lib/format"
 import {
   endNearbySession,
@@ -56,15 +57,17 @@ export function NearbySender({
   files: StagedFile[]
   session: NearbySession
   onBack: () => void
-  onRetry: () => Promise<void>
+  onRetry: (relay?: boolean) => Promise<void>
   onCloud?: () => void
   onDone: () => void
 }) {
   const [state, setState] = useState<"waiting" | "connecting" | "sending" | "done" | "failed">("waiting")
   const [pair, setPair] = useState<{ comparison: string; trickle?: boolean } | null>(null)
   const comparison = pair?.comparison
+  const [route, setRoute] = useState<"direct" | "relay">()
   const [progress, setProgress] = useState(0)
   const [error, setError] = useState("")
+  const [canRetryWithRelay, setCanRetryWithRelay] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const controller = useRef<AbortController | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -73,22 +76,44 @@ export function NearbySender({
   const failed = state === "failed" || expired
   const count = files.length === 1 ? "1 file" : `${files.length} files`
 
+  useEffect(() => {
+    if (!failed || session.relay) return
+    const controller = new AbortController()
+    void relayAvailability(controller.signal).then(value => {
+      if (!controller.signal.aborted) setCanRetryWithRelay(value.relayAvailable)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [failed, session.relay])
+
+  async function retry(relay?: boolean) {
+    setRetrying(true)
+    try {
+      await onRetry(relay)
+    } catch (err) {
+      setError(getError(err))
+      setState("failed")
+      setRetrying(false)
+    }
+  }
+
   const approve = useCallback(async (trickle?: boolean) => {
     const signal = controller.current?.signal
     if (!signal || signal.aborted) return
     setState("connecting")
+    let failure: unknown
     try {
       await sendNearbyFiles({ ...session, trickle }, files.map(file => file.rawFile), signal, percent => {
         setState("sending")
         setProgress(percent)
-      })
+      }, setRoute)
       setState("done")
     } catch (err) {
       if (signal.aborted) return
+      failure = err
       setError(getError(err))
       setState("failed")
     } finally {
-      if (!signal.aborted) void endNearbySession(session)
+      if (!signal.aborted) void endNearbySession(session, failure)
     }
   }, [session, files])
 
@@ -152,28 +177,22 @@ export function NearbySender({
       {state === "connecting" && (
         <div className="upload-activity">
           <TransferMotion stage="connecting" nearby />
-          <p role="status" className="text-center text-sm text-muted-foreground">Finding a direct route between your devices…</p>
+          <p role="status" className="text-center text-sm text-muted-foreground">{session.relay ? "Finding a secure route between your devices…" : "Finding a direct route between your devices…"}</p>
         </div>
       )}
       {state === "sending" && (
         <div className="upload-activity">
           <TransferMotion stage="transferring" progress={progress} nearby />
-          <TransferProgress percent={progress} action="Sending files directly" />
+          <TransferProgress percent={progress} action={route === "relay" ? "Sending via encrypted relay" : route === "direct" ? "Sending files directly" : "Sending files"} />
         </div>
       )}
       {state === "done" && <p role="status" className="text-sm text-muted-foreground">The receiver got {count}.</p>}
       {failed && <p role="alert" className="text-sm text-destructive">{expired ? (session.deviceName ? "The invitation expired. Try again or use a PIN." : "The PIN expired. Get a new one to try again.") : error}</p>}
       <div className="flex flex-wrap gap-2">
-        {failed && <Button disabled={retrying} onClick={async () => {
-          setRetrying(true)
-          try {
-            await onRetry()
-          } catch (err) {
-            setError(getError(err))
-            setState("failed")
-            setRetrying(false)
-          }
-        }}>{retrying ? "Getting a PIN…" : "Get a new PIN"}</Button>}
+        {failed && canRetryWithRelay && <Button disabled={retrying} onClick={() => void retry(true)}>Get a PIN with relay</Button>}
+        {failed && <Button variant={canRetryWithRelay ? "outline" : "default"} disabled={retrying} onClick={() => void retry(session.relay)}>
+          {retrying ? "Getting a PIN…" : "Get a new PIN"}
+        </Button>}
         {state === "done" ? <Button onClick={onDone}>Done</Button> : (
           <Button disabled={retrying} variant="outline" onClick={() => leave(onBack)}>{failed ? "Back to files" : "Cancel"}</Button>
         )}
@@ -191,6 +210,7 @@ export function NearbyReceiver({
   className?: string
 }) {
   const [state, setState] = useState<"waiting" | "connecting" | "receiving" | "done" | "failed">("waiting")
+  const [route, setRoute] = useState<"direct" | "relay">()
   const [progress, setProgress] = useState(0)
   const [files, setFiles] = useState<ReceivedFile[]>([])
   const [error, setError] = useState("")
@@ -204,7 +224,7 @@ export function NearbyReceiver({
     receiveNearbyFiles(session, pending.signal, () => setState("connecting"), percent => {
       setState("receiving")
       setProgress(percent)
-    }).then(received => {
+    }, setRoute).then(received => {
       if (pending.signal.aborted) {
         received.release?.(false)
         return
@@ -216,7 +236,7 @@ export function NearbyReceiver({
       if (pending.signal.aborted) return
       setError(getError(err))
       setState("failed")
-      void endNearbySession(session)
+      void endNearbySession(session, err)
     })
     return () => {
       pending.abort()
@@ -248,11 +268,11 @@ export function NearbyReceiver({
       </h2>
       {state === "waiting" && (
         <p role="status" className="text-sm text-muted-foreground">
-          {session.deviceName ? "Accepted. Waiting for the sender to connect…" : <>Waiting for the sender. Ask them to confirm <strong className="font-mono text-foreground">{session.comparison}</strong> on their screen.</>}
+          {session.deviceName ? "Accepted. Waiting for the sender to connect…" : <>Waiting for the sender. {session.relay && "An encrypted internet relay may be used. "}Ask them to confirm <strong className="font-mono text-foreground">{session.comparison}</strong> on their screen.</>}
         </p>
       )}
-      {state === "connecting" && <p role="status" className="text-sm text-muted-foreground">Finding a direct route between your devices…</p>}
-      {state === "receiving" && <TransferProgress percent={progress} action="Receiving files directly" />}
+      {state === "connecting" && <p role="status" className="text-sm text-muted-foreground">{session.relay ? "Finding a secure route between your devices…" : "Finding a direct route between your devices…"}</p>}
+      {state === "receiving" && <div><TransferMotion stage="transferring" progress={progress} nearby /><TransferProgress percent={progress} action={route === "relay" ? "Receiving via encrypted relay" : route === "direct" ? "Receiving files directly" : "Receiving files"} /></div>}
       {state === "failed" && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {state === "done" && (
         <ul className="space-y-2" aria-label="Received files">

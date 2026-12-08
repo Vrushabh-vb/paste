@@ -1,5 +1,6 @@
 import { handleError, json, limited, readJson } from '@/lib/server/http'
-import { closeNearby, getNearbyStorage, joinNearby, readNearby, writeNearby } from '@/lib/server/nearby'
+import { nearbyIceServers } from '@/lib/server/nearby-relay'
+import { authorizeNearbyRelay, closeNearby, getNearbyStorage, joinNearby, readNearby, writeNearby } from '@/lib/server/nearby'
 
 type Context = { params: Promise<{ pin: string }> }
 
@@ -15,8 +16,13 @@ export async function POST(req: Request, { params }: Context) {
 
 export async function GET(req: Request, { params }: Context) {
   try {
-    const limit = await limited(req, 'nearbySignal')
+    const ice = new URL(req.url).searchParams.has('ice')
+    const limit = await limited(req, ice ? 'nearbyRelay' : 'nearbySignal')
     if (limit) return limit
+    if (ice) {
+      await authorizeNearbyRelay(getNearbyStorage(), (await params).pin, req.headers.get('authorization'))
+      return json(await nearbyIceServers())
+    }
     return json(await readNearby(getNearbyStorage(), (await params).pin, req.headers.get('authorization')))
   } catch (err) {
     return handleError(err, 'nearby:read')
@@ -39,7 +45,7 @@ export async function DELETE(req: Request, { params }: Context) {
   try {
     const limit = await limited(req, 'nearbySignal')
     if (limit) return limit
-    await closeNearby(getNearbyStorage(), (await params).pin, req.headers.get('authorization'))
+    await closeNearby(getNearbyStorage(), (await params).pin, req.headers.get('authorization'), new URL(req.url).searchParams.get('failure'))
     return json({ ok: true })
   } catch (err) {
     return handleError(err, 'nearby:close')

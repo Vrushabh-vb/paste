@@ -21,10 +21,10 @@ export default function PrivacyPage() {
       <h2>Nearby file transfers</h2>
       <p>
         When you tap Ready to receive, people using the same public network address or IPv6 network prefix can see a temporary device name for up to three minutes. The pairing service uses a keyed network identifier and stores the requested file count and total size. You choose whether to accept.
-        Nearby files travel directly between the two browsers over an encrypted connection. To pair the devices, we
+        Your browser remembers the device name you choose. The receiver sees the sender’s chosen name with a temporary suffix. Nearby uses an encrypted WebRTC connection. If the sender enables the relay option, a TURN provider may forward the encrypted traffic and see network addresses, transfer size, and timing. To pair the devices, we
         temporarily store the transfer PIN and connection details, which may include network addresses. The PIN expires
         after three minutes, and the daily cleanup removes expired pairing records. During connection setup, the browsers
-        contact Cloudflare’s STUN service to discover their public network addresses. File contents travel between the devices.
+        contact Cloudflare’s STUN service to discover their public network addresses. The Nearby transfer does not store files in the cloud.
       </p>
 
       <h2>How long we keep it</h2>

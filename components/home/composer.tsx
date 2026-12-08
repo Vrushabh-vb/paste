@@ -258,8 +258,8 @@ export function Composer({ onCreated }: { onCreated: (created: CreatedShare) => 
     return (
       <NearbySender
         key={nearbySession.token}
-        onRetry={async () => {
-          const fresh = await startNearbySession()
+        onRetry={async relay => {
+          const fresh = await startNearbySession(relay)
           void endNearbySession(nearbySession)
           setNearbySession(fresh)
         }}

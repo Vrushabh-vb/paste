@@ -1,11 +1,18 @@
 import { request } from './client-api'
 
-export type NearbySession = { pin: string; token: string; expiresInMs: number; expected?: { count: number; bytes: number }; deviceName?: string; trickle?: boolean }
+export type NearbySession = { pin: string; token: string; relay?: boolean; expiresInMs: number; expected?: { count: number; bytes: number }; deviceName?: string; trickle?: boolean }
 export type JoinedNearbySession = NearbySession & { comparison: string }
-type Signals = { comparison?: string; offer?: string; answer?: string; closed?: boolean; trickle?: boolean; candidates?: string[] }
+type Signals = { comparison?: string; offer?: string; answer?: string; closed?: boolean; failure?: keyof typeof failures; trickle?: boolean; candidates?: string[] }
 
 const endpoint = '/api/nearby'
-const directFailed = 'These devices could not reach each other directly. Try the same private Wi-Fi or a phone hotspot. Guest networks and VPNs can block this connection.'
+const failures = {
+  direct: 'The devices could not open a direct connection. Use private Wi-Fi or a hotspot, or enable an internet relay when available.',
+  relay: 'Neither the direct connection nor the encrypted relay could connect. Check that both browsers can reach the network.',
+  'relay-unavailable': 'A direct connection failed and the relay service could not supply a route. Try a hotspot or contact the site owner.',
+}
+export class NearbyConnectionError extends Error {
+  constructor(readonly failure: keyof typeof failures) { super(failures[failure]) }
+}
 const timedSignal = (signal?: AbortSignal) => signal
   ? AbortSignal.any([signal, AbortSignal.timeout(12_000)])
   : AbortSignal.timeout(12_000)
@@ -14,8 +21,12 @@ export function supportsNearby() {
   return typeof RTCPeerConnection === 'function' && typeof AbortSignal.any === 'function'
 }
 
-export function startNearbySession() {
-  return request<NearbySession>(endpoint + '?trickle', { method: 'POST', signal: timedSignal() })
+export function relayAvailability(signal: AbortSignal) {
+  return request<{ relayAvailable: boolean }>(endpoint, { signal: timedSignal(signal) })
+}
+
+export function startNearbySession(relay = false) {
+  return request<NearbySession>(endpoint + (relay ? '?trickle&relay' : '?trickle'), { method: 'POST', signal: timedSignal() })
 }
 
 export function joinNearbySession(pin: string) {
@@ -31,13 +42,13 @@ function pause(ms: number, signal: AbortSignal) {
   })
 }
 
-async function signalRequest<T>(session: NearbySession, signal: AbortSignal, init: RequestInit = {}) {
+async function signalRequest<T>(session: NearbySession, signal: AbortSignal, init: RequestInit = {}, query = '') {
   const headers = new Headers(init.headers)
   headers.set('Authorization', 'Bearer ' + session.token)
   // Reads, repeated descriptions, and candidate batches are all idempotent.
   for (let attempt = 0; ; attempt++) {
     try {
-      return await request<T>(endpoint + '/' + session.pin, { ...init, headers, cache: 'no-store', signal: timedSignal(signal) })
+      return await request<T>(endpoint + '/' + session.pin + query, { ...init, headers, cache: 'no-store', signal: timedSignal(signal) })
     } catch (error) {
       signal.throwIfAborted()
       const status = (error as { status?: number }).status
@@ -50,6 +61,7 @@ async function signalRequest<T>(session: NearbySession, signal: AbortSignal, ini
 
 async function readSignals(session: NearbySession, signal: AbortSignal) {
   const state = await signalRequest<Signals>(session, signal)
+  if (state.closed && state.failure && Object.prototype.hasOwnProperty.call(failures, state.failure)) throw new NearbyConnectionError(state.failure)
   if (state.closed) throw new Error('The other device ended the nearby transfer.')
   return state
 }
@@ -62,8 +74,8 @@ export async function waitForNearbySignal<K extends 'comparison' | 'offer'>(sess
   }
 }
 
-export async function endNearbySession(session: NearbySession) {
-  await signalRequest(session, AbortSignal.timeout(6000), { method: 'DELETE' }).catch(() => undefined)
+export async function endNearbySession(session: NearbySession, error?: unknown) {
+  await signalRequest(session, AbortSignal.timeout(6000), { method: 'DELETE' }, error instanceof NearbyConnectionError ? '?failure=' + error.failure : '').catch(() => undefined)
 }
 
 function publish(session: NearbySession, body: { sdp?: string; candidates?: string[] }, signal: AbortSignal) {
@@ -104,11 +116,36 @@ async function exchange(
       // Signaling stores an ordered, append-only list per peer, including the end marker.
       const candidates = remote.candidates ?? []
       while (applied < candidates.length) {
-        await peer.addIceCandidate({ candidate: candidates[applied++], sdpMLineIndex: 0 })
+        const candidate = candidates[applied++]
+        try {
+          await peer.addIceCandidate({ candidate, sdpMLineIndex: 0 })
+        } catch (error) {
+          // Browsers can reject a single address (for example an unresolvable mDNS host).
+          // Other interfaces and relay candidates may still be usable.
+          if (!(error instanceof DOMException && error.name === 'OperationError')) throw error
+        }
       }
     }
     await pause(1000, signal)
   }
+}
+
+export type NearbyRoute = 'direct' | 'relay'
+
+async function selectedRoute(peer: RTCPeerConnection): Promise<NearbyRoute | undefined> {
+  const stats = await peer.getStats()
+  let selectedId: string | undefined
+  let nominated: RTCIceCandidatePairStats | undefined
+  stats.forEach(report => {
+    if (report.type === 'transport' && report.selectedCandidatePairId) selectedId = report.selectedCandidatePairId
+    if (report.type === 'candidate-pair' && report.nominated && report.state === 'succeeded') nominated = report
+  })
+  const pair: RTCIceCandidatePairStats | undefined = selectedId ? stats.get(selectedId) : nominated
+  if (!pair) return
+  const local = stats.get(pair.localCandidateId)
+  const remote = stats.get(pair.remoteCandidateId)
+  if (local?.candidateType === 'relay' || remote?.candidateType === 'relay') return 'relay'
+  if (local?.candidateType && remote?.candidateType) return 'direct'
 }
 
 export async function withNearbyChannel<T>(
@@ -116,25 +153,35 @@ export async function withNearbyChannel<T>(
   side: { label: string } | { offer: string },
   signal: AbortSignal,
   transfer: (channel: RTCDataChannel, peer: RTCPeerConnection) => Promise<T>,
+  onRoute?: (route: NearbyRoute) => void,
 ): Promise<T> {
   signal.throwIfAborted()
   const setup = new AbortController()
   const setupSignal = AbortSignal.any([signal, setup.signal])
-  const peer = new RTCPeerConnection({
-    iceServers: session.trickle ? [{ urls: 'stun:stun.cloudflare.com:3478' }] : [],
-  })
+  let iceServers: RTCIceServer[] = session.trickle ? [{ urls: 'stun:stun.cloudflare.com:3478' }] : []
+  if (session.trickle && session.relay) {
+    try {
+      iceServers = await request<RTCIceServer[]>(endpoint + '/' + session.pin + '?ice', {
+        headers: { Authorization: 'Bearer ' + session.token }, cache: 'no-store', signal: timedSignal(signal),
+      })
+    } catch { signal.throwIfAborted() }
+  }
+  signal.throwIfAborted()
+  const hasRelay = iceServers.some(server => [server.urls].flat().some(url => /^turns?:/.test(url)))
+  const unreachable = new NearbyConnectionError(hasRelay ? 'relay' : session.relay ? 'relay-unavailable' : 'direct')
+  const peer = new RTCPeerConnection({ iceServers })
   const close = () => { signal.removeEventListener('abort', close); peer.close() }
   signal.addEventListener('abort', close, { once: true })
   let timer = setTimeout(() => setup.abort(new Error('Pairing took too long. Keep both pages open and get a new PIN.')), 60_000)
   const onNegotiated = () => {
     if (setupSignal.aborted) return
     clearTimeout(timer)
-    timer = setTimeout(() => setup.abort(new Error(directFailed)), 45_000)
+    timer = setTimeout(() => setup.abort(unreachable), 45_000)
   }
   const ready = new Promise<RTCDataChannel>((resolve, reject) => {
     setupSignal.addEventListener('abort', () => reject(setupSignal.reason), { once: true })
     peer.onconnectionstatechange = () => {
-      if (peer.connectionState === 'failed') reject(new Error(directFailed))
+      if (peer.connectionState === 'failed') reject(unreachable)
     }
     if ('label' in side) {
       const channel = peer.createDataChannel(side.label)
@@ -151,6 +198,7 @@ export async function withNearbyChannel<T>(
     setup.abort()
     peer.onicecandidate = null
     peer.onconnectionstatechange = null
+    if (onRoute) void selectedRoute(peer).then(route => { if (route && !signal.aborted) onRoute(route) }).catch(() => {})
     const result = await transfer(channel, peer)
     if ('offer' in side) {
       // Let the sender receive the final acknowledgement before releasing the transport.

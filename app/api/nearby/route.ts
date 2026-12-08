@@ -1,11 +1,17 @@
 import { handleError, json, limited } from '@/lib/server/http'
 import { getNearbyStorage, startNearby } from '@/lib/server/nearby'
+import { hasNearbyRelay } from '@/lib/server/nearby-relay'
+
+export async function GET() {
+  return json({ relayAvailable: hasNearbyRelay() })
+}
 
 export async function POST(req: Request) {
   try {
     const limit = await limited(req, 'nearbyCreate')
     if (limit) return limit
-    return json(await startNearby(getNearbyStorage(), Date.now(), new URL(req.url).searchParams.has('trickle')), { status: 201 })
+    const options = new URL(req.url).searchParams
+    return json(await startNearby(getNearbyStorage(), Date.now(), options.has('trickle'), undefined, options.has('relay')), { status: 201 })
   } catch (err) {
     return handleError(err, 'nearby:create')
   }

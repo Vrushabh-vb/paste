@@ -104,6 +104,7 @@ export const RATE_LIMITS = {
   nearbyCreate: { limit: 12, windowSeconds: 60 },
   nearbyJoin: { limit: 8, windowSeconds: 60 },
   nearbyDiscovery: { limit: 180, windowSeconds: 60 },
+  nearbyRelay: { limit: 16, windowSeconds: 60 },
   nearbySignal: { limit: 180, windowSeconds: 60 },
 } as const
 

@@ -4,7 +4,7 @@ import { MAX_FILES, NEARBY_FILE_LIMITS, NEARBY_PIN_TTL_MS, PREFIX_NEARBY } from 
 import { checkNearbyInvite, closeNearby, declineNearby, joinNearby, startNearby, type NearbyStore } from './nearby'
 import { ShareError } from './shares'
 
-type Invite = { pin: string; count: number; bytes: number }
+type Invite = { pin: string; count: number; bytes: number; from?: string; relay?: boolean }
 type Device = { id: string; name: string; owner: string; until: number; invite?: Invite }
 const slotNow = () => Math.floor(Date.now() / NEARBY_PIN_TTL_MS)
 const digest = (s: string) => createHash('sha256').update(s).digest('hex')
@@ -59,21 +59,32 @@ export async function listDevices(store: NearbyStore, network: string) {
   return rooms.flatMap(room => room.devices.filter(d => !d.invite).map(({ id, name }) => ({ id, name })))
 }
 
-export async function advertise(store: NearbyStore, network: string) {
+function friendlyName(nickname: unknown, random: Buffer) {
+  if (typeof nickname !== 'string' || nickname.length > 40 || /[\p{Cc}\p{Cf}]/u.test(nickname)) {
+    throw new ShareError('Choose a device name of up to 40 characters.', 400)
+  }
+  const base = nickname.normalize('NFC').trim() || 'My device'
+  const adjectives = ['Disco', 'Sleepy', 'Cosmic', 'Zippy', 'Wobbly', 'Turbo', 'Sneaky', 'Bouncy']
+  const animals = ['Otter', 'Goose', 'Gecko', 'Panda', 'Badger', 'Duck', 'Ferret', 'Penguin']
+  const alias = adjectives[random[0] % adjectives.length] + ' ' + animals[random[1] % animals.length]
+  return base + ' · ' + alias
+}
+
+export async function advertise(store: NearbyStore, network: string, nickname: unknown = '') {
   const slot = slotNow()
   const random = randomBytes(12)
   const id = slot + '-' + random.toString('hex')
   const token = randomBytes(24).toString('base64url')
-  const names = ['Maple', 'Cedar', 'Birch', 'Willow', 'Juniper', 'Aspen', 'Pine', 'Oak']
-  const name = names[random[0] % names.length] + ' ' + random.subarray(1, 3).toString('hex').toUpperCase()
+  const label = friendlyName(nickname, random)
   return changeRoom(store, network, slot, devices => {
     if (devices.length >= 48) throw new ShareError('This network is busy. Use a nearby PIN.', 429)
+    const name = devices.some(device => device.name === label) ? label + ' ' + random.subarray(2, 4).toString('hex').toUpperCase() : label
     devices.push({ id, name, owner: digest(token), until: Date.now() + NEARBY_PIN_TTL_MS })
     return { id, name, token }
   })
 }
 
-export async function inviteDevice(store: NearbyStore, network: string, id: unknown, count: number, bytes: number) {
+export async function inviteDevice(store: NearbyStore, network: string, id: unknown, count: number, bytes: number, relay = false, nickname: unknown = '') {
   const slot = deviceSlot(id)
   if (!Number.isInteger(count) || count < 1 || count > MAX_FILES ||
       !Number.isSafeInteger(bytes) || bytes < 1 || bytes > NEARBY_FILE_LIMITS.total) throw new ShareError('Invalid file selection.', 400)
@@ -83,11 +94,12 @@ export async function inviteDevice(store: NearbyStore, network: string, id: unkn
     if (device.invite) throw new ShareError('Another sender selected this device. Choose another device or use a PIN.', 409)
     return device
   }
+  const from = nickname ? friendlyName(nickname, randomBytes(12)) : undefined
   const target = available((await readRoom(store, network, slot)).devices)
-  const session = await startNearby(store, Date.now(), true, target.owner)
+  const session = await startNearby(store, Date.now(), true, target.owner, relay)
   try {
     await changeRoom(store, network, slot, devices => {
-      available(devices).invite = { pin: session.pin, count, bytes }
+      available(devices).invite = { pin: session.pin, count, bytes, from, relay: session.relay }
     })
   } catch (error) {
     await closeNearby(store, session.pin, 'Bearer ' + session.token)
@@ -116,7 +128,7 @@ export async function deviceInbox(store: NearbyStore, network: string, id: unkno
   if (action === 'poll') {
     if (!device.invite) return { invite: null }
     await checkNearbyInvite(store, device.invite.pin, token)
-    return { invite: { count: device.invite.count, bytes: device.invite.bytes } }
+    return { invite: { count: device.invite.count, bytes: device.invite.bytes, ...(device.invite.from && { from: device.invite.from }), ...(device.invite.relay && { relay: true }) } }
   }
   if (!device.invite) throw new ShareError('There is no pending transfer.', 409)
   const session = await joinNearby(store, device.invite.pin, true, token)

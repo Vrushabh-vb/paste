@@ -22,8 +22,8 @@ export async function POST(req: Request) {
     const store = getNearbyStorage()
     const network = discoveryNetwork(req)
     switch (body?.action) {
-      case 'ready': return json(await advertise(store, network), { status: 201 })
-      case 'invite': return json(await inviteDevice(store, network, body.id, body.count, body.bytes))
+      case 'ready': return json(await advertise(store, network, body.name), { status: 201 })
+      case 'invite': return json(await inviteDevice(store, network, body.id, body.count, body.bytes, body.relay === true, body.name))
       case 'accept':
       case 'stop': return json(await deviceInbox(store, network, body.id, req.headers.get('authorization'), body.action))
       default: return jsonError('Unknown nearby action.', 400)

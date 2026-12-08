@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { Check, CloudOff, CloudUpload, FileText, Laptop, Radio, X } from "lucide-react"
+import { Check, CloudOff, CloudUpload, FileText, Laptop, Mail, Radio, X } from "lucide-react"
 import type { AnimationItem } from "lottie-web"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
@@ -58,14 +58,17 @@ export function TransferMotion({ stage, progress, nearby }: {
   nearby?: boolean
 }) {
   return (
-    <div aria-hidden className="transfer-motion" data-stage={stage}>
+    <div aria-hidden className="transfer-motion" data-nearby={nearby || undefined} data-stage={stage}>
       <span className="transfer-tile transfer-origin">
         {nearby ? <Laptop className="size-6" /> : <FileText className="size-6" />}
       </span>
       <span className="transfer-lane">
         <span className="transfer-lane-fill" style={{ transform: `scaleX(${(progress ?? 0) / 100})` }} />
         {stage === "connecting" && <i className="transfer-probe" />}
-        {stage === "transferring" && <i className="transfer-cursor" style={{ left: `${progress ?? 0}%` }} />}
+        {stage === "transferring" && nearby && <span className="parcel-position" style={{ left: (progress ?? 0) + "%" }}>
+          <span className="parcel-runner"><Mail className="size-5" /><i /><b /></span>
+        </span>}
+        {stage === "transferring" && !nearby && <i className="transfer-cursor" style={{ left: `${progress ?? 0}%` }} />}
       </span>
       <span className="transfer-tile transfer-destination">
         {stage === "finishing" ? <Check className="transfer-check size-8" strokeWidth={1.8} /> :

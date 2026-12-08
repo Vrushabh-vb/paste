@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto'
 import { NEARBY_PIN_REGEX, NEARBY_PIN_TTL_MS, PREFIX_NEARBY } from '@/lib/config'
+import { hasNearbyRelay } from './nearby-relay'
 import { ShareError } from './shares'
 import { getStorage, type Storage } from './storage'
 
@@ -15,6 +16,8 @@ type Session = {
   trickle?: boolean
   senderIce?: string[]
   receiverIce?: string[]
+  relay?: boolean
+  failure?: string
   closed?: boolean
 }
 
@@ -57,14 +60,15 @@ export function getNearbyStorage(): NearbyStore {
   }
 }
 
-export async function startNearby(store: NearbyStore, now = Date.now(), trickle = false, target?: string) {
+export async function startNearby(store: NearbyStore, now = Date.now(), trickle = false, target?: string, allowRelay = false) {
   const slot = slotAt(now)
   const token = newToken()
-  const session: Session = { expiresAt: now + NEARBY_PIN_TTL_MS, sender: hash(token), trickle, target }
+  const relay = allowRelay && trickle && hasNearbyRelay() || undefined
+  const session: Session = { relay, expiresAt: now + NEARBY_PIN_TTL_MS, sender: hash(token), trickle, target }
   for (let attempt = 0; attempt < 12; attempt++) {
     const pin = String(randomInt(5000) * 2 + slot % 2).padStart(4, '0')
     const written = await store.put(keyFor(slot, pin), JSON.stringify(session), { ...writeOptions, ifNoneMatch: true })
-    if (written === 'ok') return { pin, token, expiresInMs: NEARBY_PIN_TTL_MS }
+    if (written === 'ok') return { pin, token, relay, expiresInMs: NEARBY_PIN_TTL_MS }
   }
   throw new ShareError('Could not create a nearby PIN. Please try again.', 503)
 }
@@ -106,7 +110,7 @@ export async function joinNearby(store: NearbyStore, pin: string, trickle = fals
     session.receiver = hash(token)
     session.comparison ??= comparison
     session.trickle = Boolean(session.trickle && trickle)
-    return { pin, token, comparison: session.comparison, trickle: session.trickle, expiresInMs: Math.max(0, session.expiresAt - Date.now()) }
+    return { pin, token, relay: session.trickle && session.relay || undefined, comparison: session.comparison, trickle: session.trickle, expiresInMs: Math.max(0, session.expiresAt - Date.now()) }
   })
 }
 
@@ -126,16 +130,16 @@ export async function readNearby(store: NearbyStore, pin: string, authorization:
   const digest = credentialDigest(authorization)
   const { session } = await readSession(store, pin)
   const role = getRole(session, digest)
-  if (session.closed) return { closed: true }
+  if (session.closed) return session.failure ? { closed: true, failure: session.failure } : { closed: true }
   const trickle = session.trickle || undefined
   if (role === 'sender') return { comparison: session.comparison, answer: session.answer, trickle, candidates: session.receiverIce }
   return { offer: session.offer, trickle, candidates: session.senderIce }
 }
 
-function isDirectCandidate(line: unknown): line is string {
+function isIceCandidate(line: unknown): line is string {
   // One application m-line and ICE component. Empty marks the end of gathering.
   return typeof line === 'string' && (line === '' || (line.length <= 1024 && !/[\r\n]/.test(line) &&
-    /^candidate:\S+ 1 (?:udp|tcp) \d+ \S+ \d+ typ (?:host|srflx|prflx)(?: |$)/i.test(line)))
+    /^candidate:\S+ 1 (?:udp|tcp) \d+ \S+ \d+ typ (?:host|srflx|prflx|relay)(?: |$)/i.test(line)))
 }
 
 export async function writeNearby(store: NearbyStore, pin: string, authorization: string | null, sdp: unknown, candidates?: unknown) {
@@ -144,16 +148,20 @@ export async function writeNearby(store: NearbyStore, pin: string, authorization
     !sdp.startsWith('v=0') || !/^m=application /m.test(sdp) || sdp.match(/^m=/gm)?.length !== 1)) {
     throw new ShareError('Invalid nearby connection data.', 400)
   }
-  if (candidates !== undefined && (!Array.isArray(candidates) || candidates.length > 64 || !candidates.every(isDirectCandidate))) {
+  if (candidates !== undefined && (!Array.isArray(candidates) || candidates.length > 64 || !candidates.every(isIceCandidate))) {
     throw new ShareError('Invalid nearby network candidates.', 400)
   }
   const embedded = typeof sdp === 'string' ? sdp.split(/\r?\n/).filter(line => line.startsWith('a=candidate:')) : []
-  if (embedded.some(line => !isDirectCandidate(line.slice(2)))) {
+  if (embedded.some(line => !isIceCandidate(line.slice(2)))) {
     throw new ShareError('Nearby sharing needs a direct network connection.', 400)
   }
   await updateSession(store, pin, session => {
     const role = getRole(session, digest)
     if (session.closed) throw pinMissing()
+    const lines = [...embedded, ...(Array.isArray(candidates) ? candidates : [])]
+    if ((!session.relay || !session.trickle) && lines.some(line => / typ relay(?: |$)/i.test(line))) {
+      throw new ShareError('This session uses direct connections only.', 400)
+    }
     if (!session.receiver) throw new ShareError('Wait for the receiver to enter the PIN.', 409)
     if (role === 'receiver' && !session.offer) throw new ShareError('Wait for the sender to approve.', 409)
     const field = role === 'sender' ? 'offer' : 'answer'
@@ -174,10 +182,20 @@ export async function writeNearby(store: NearbyStore, pin: string, authorization
   })
 }
 
-export async function closeNearby(store: NearbyStore, pin: string, authorization: string | null) {
+export async function authorizeNearbyRelay(store: NearbyStore, pin: string, authorization: string | null) {
+  const digest = credentialDigest(authorization)
+  const { session } = await readSession(store, pin)
+  getRole(session, digest)
+  if (session.closed || !session.relay || !session.trickle || !session.receiver) {
+    throw new ShareError('Relay access is unavailable for this session.', 403)
+  }
+}
+
+export async function closeNearby(store: NearbyStore, pin: string, authorization: string | null, failure?: string | null) {
   const digest = credentialDigest(authorization)
   await updateSession(store, pin, session => {
     getRole(session, digest)
+    if (!session.closed && ['direct', 'relay', 'relay-unavailable'].includes(failure ?? '')) session.failure = failure!
     session.closed = true
     delete session.offer
     delete session.answer

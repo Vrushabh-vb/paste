@@ -372,3 +372,20 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* A tiny envelope runs along the track at the measured transfer position. */
+.transfer-motion[data-nearby][data-stage="transferring"] .transfer-lane { overflow: visible; }
+.parcel-position { position: absolute; bottom: 5px; transform: translateX(-50%); transition: left 250ms ease-out; }
+.parcel-runner { position: relative; display: block; color: hsl(var(--gold)); animation: parcel-hop .58s ease-in-out infinite; }
+.parcel-runner i, .parcel-runner b { position: absolute; bottom: -3px; width: 5px; height: 4px; border: solid currentColor; border-width: 0 0 2px 2px; transform-origin: top; animation: parcel-stride .58s ease-in-out infinite alternate; }
+.parcel-runner i { left: 4px; }
+.parcel-runner b { right: 4px; animation-direction: alternate-reverse; }
+@keyframes parcel-hop {
+  0%, 100% { transform: translateY(0) rotate(4deg); }
+  48% { transform: translateY(-6px) rotate(-8deg); }
+}
+@keyframes parcel-stride { from { transform: rotate(-35deg); } to { transform: rotate(38deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .parcel-position { transition: none; }
+  .parcel-runner, .parcel-runner i, .parcel-runner b { animation: none; }
+}

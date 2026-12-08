@@ -1,4 +1,4 @@
-import { waitForNearbySignal, withNearbyChannel, type NearbySession } from './nearby-connection'
+import { waitForNearbySignal, withNearbyChannel, type NearbyRoute, type NearbySession } from './nearby-connection'
 import { CLOUD_FILE_LIMITS, NEARBY_FILE_LIMITS } from '@/lib/config'
 import {
   createNearbyStorage,
@@ -63,6 +63,7 @@ async function checkReceipt(channel: RTCDataChannel, expected: string, signal: A
 
 export async function sendNearbyFiles(
   session: NearbySession, files: File[], signal: AbortSignal, onProgress: (pct: number) => void,
+  onRoute?: (route: NearbyRoute) => void,
 ) {
   const manifest = files.map(file => ({ name: nearbyFileName(file.name), size: file.size }))
   const disk = needsDisk(manifest)
@@ -102,7 +103,7 @@ export async function sendNearbyFiles(
     }
     channel.send('complete')
     await checkReceipt(channel, 'received', signal)
-  })
+  }, onRoute)
 }
 
 function collectFiles(channel: RTCDataChannel, signal: AbortSignal, onProgress: (pct: number) => void, expected: NearbySession['expected']): Promise<ReceivedFiles> {
@@ -296,11 +297,12 @@ function collectDiskFiles(channel: RTCDataChannel, signal: AbortSignal, onProgre
 
 export async function receiveNearbyFiles(
   session: NearbySession, signal: AbortSignal, onConnecting: () => void, onProgress: (pct: number) => void,
+  onRoute?: (route: NearbyRoute) => void,
 ) {
   const offer = await waitForNearbySignal(session, 'offer', signal)
   onConnecting()
   return withNearbyChannel(session, { offer: offer.offer }, signal, channel =>
     channel.label === DISK_CHANNEL
       ? collectDiskFiles(channel, signal, onProgress, session.expected)
-      : collectFiles(channel, signal, onProgress, session.expected))
+      : collectFiles(channel, signal, onProgress, session.expected), onRoute)
 }
